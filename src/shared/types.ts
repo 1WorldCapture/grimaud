@@ -67,6 +67,8 @@ export type PermissionKind = keyof DesktopPermissions;
 export interface GuideState {
   step: PermissionKind;
   icon: string;
+  /** 系统没有提示重新打开时的备用入口 */
+  offerRelaunch: boolean;
 }
 
 /** 授权悬浮窗能用的接口 */

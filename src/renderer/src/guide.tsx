@@ -26,11 +26,11 @@ function Guide() {
       </button>
       <div>
         <h2>{recording ? "2/2　屏幕录制" : "1/2　辅助功能"}</h2>
-        <p>把左边的图标拖进系统设置的列表里。{recording ? "拖好后重新打开 Grimaud 才会生效。" : "拖好后会自动到下一步。"}</p>
+        <p>把左边的图标拖进系统设置的列表里。{recording ? "系统提示“退出并重新打开”时，点它就完成了。" : "拖好后会自动到下一步。"}</p>
         <div className="row">
-          {recording && (
-            <button className="primary" onClick={api.relaunch}>
-              拖好了，重新打开
+          {state.offerRelaunch && (
+            <button onClick={api.relaunch}>
+              系统没提示？重新打开
             </button>
           )}
           <button onClick={api.close}>以后再说</button>

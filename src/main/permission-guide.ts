@@ -12,12 +12,28 @@ const PANES = {
   screenRecording: { service: "ScreenCapture", anchor: "Privacy_ScreenCapture" },
 } as const;
 const SIZE = { width: 460, height: 132 };
+const GAP = 12;
+/** 拖完这么久还没重启，多半是系统没弹提示，才给出我们自己的重开按钮 */
+const RELAUNCH_AFTER = 20_000;
+
+type Rect = { x: number; y: number; width: number; height: number };
+
+/** 固定放在系统设置右边；放不下放左边；两边都不够才压在窗口底部。 */
+export function besideSettings(target: Rect, area: Rect): { x: number; y: number } {
+  const y = Math.max(area.y, Math.min(target.y + 120, area.y + area.height - SIZE.height));
+  const right = target.x + target.width + GAP;
+  if (right + SIZE.width <= area.x + area.width) return { x: Math.round(right), y: Math.round(y) };
+  const left = target.x - GAP - SIZE.width;
+  if (left >= area.x) return { x: Math.round(left), y: Math.round(y) };
+  const bottom = Math.min(target.y + target.height, area.y + area.height) - SIZE.height - GAP;
+  return { x: Math.round(target.x + (target.width - SIZE.width) / 2), y: Math.round(bottom) };
+}
 
 export const nextPermission = (status: DesktopPermissions): PermissionKind | null =>
   !status.accessibility ? "accessibility" : !status.screenRecording ? "screenRecording" : null;
 
 /**
- * 授权用的悬浮窗：打开对应的系统设置页，贴在它下边，把里面的图标拖进列表就完成授权。
+ * 授权用的悬浮窗：打开对应的系统设置页，停在它旁边，把里面的图标拖进列表就完成授权。
  * 授权好一项自动换下一项。
  */
 export class PermissionGuide {
@@ -25,6 +41,9 @@ export class PermissionGuide {
   private timer: NodeJS.Timeout | null = null;
   private step: PermissionKind | null = null;
   private lastProblem = "";
+  private openedAt = 0;
+  private relaunchTimer: NodeJS.Timeout | null = null;
+  private offerRelaunch = false;
   private icon: NativeImage | null = null;
   /** Grimaud.app 本身的路径 */
   private readonly bundle = resolve(process.execPath, "../../..");
@@ -34,7 +53,13 @@ export class PermissionGuide {
     private readonly dataDir: string,
   ) {
     ipcMain.on("guide-drag", (event) => {
-      if (event.sender === this.window?.webContents && this.icon) event.sender.startDrag({ file: this.bundle, icon: this.icon });
+      if (event.sender !== this.window?.webContents || !this.icon) return;
+      event.sender.startDrag({ file: this.bundle, icon: this.icon });
+      if (this.step !== "screenRecording" || this.relaunchTimer) return;
+      this.relaunchTimer = setTimeout(() => {
+        this.offerRelaunch = true;
+        this.show();
+      }, RELAUNCH_AFTER);
     });
     ipcMain.on("guide-ready", (event) => {
       if (event.sender === this.window?.webContents) this.show();
@@ -61,6 +86,9 @@ export class PermissionGuide {
   close(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.relaunchTimer) clearTimeout(this.relaunchTimer);
+    this.relaunchTimer = null;
+    this.offerRelaunch = false;
     const { window } = this;
     this.window = null;
     if (window && !window.isDestroyed()) window.destroy();
@@ -103,7 +131,7 @@ export class PermissionGuide {
     window.on("closed", () => this.window === window && this.close());
     if (process.env["ELECTRON_RENDERER_URL"]) await window.loadURL(`${process.env["ELECTRON_RENDERER_URL"]}/guide.html`);
     else await window.loadFile(join(import.meta.dirname, "../renderer/guide.html"));
-    window.showInactive();
+    this.openedAt = Date.now();
     this.timer = setInterval(() => void this.tick().catch((error: unknown) => console.error(error)), 700);
   }
 
@@ -125,11 +153,11 @@ export class PermissionGuide {
 
   private show(): void {
     if (!this.step) return;
-    const state: GuideState = { step: this.step, icon: this.icon?.toDataURL() ?? "" };
+    const state: GuideState = { step: this.step, icon: this.icon?.toDataURL() ?? "", offerRelaunch: this.offerRelaunch };
     this.window?.webContents.send("guide-state", state);
   }
 
-  /** 贴着系统设置窗口的下边走；找不到它就留在屏幕下方。 */
+  /** 跟着系统设置窗口走。先找到它再显示，免得悬浮窗出来后又跳位置；一直找不到就留在屏幕下方。 */
   private async follow(): Promise<void> {
     const target = await this.desktop.systemSettingsBounds().catch((error: unknown) => {
       // 系统设置刚打开时会短暂找不到窗口，同样的原因只记一次
@@ -137,12 +165,14 @@ export class PermissionGuide {
       this.lastProblem = String(error);
       return null;
     });
-    if (!target || !this.window) return;
-    const area = screen.getDisplayMatching(target).workArea;
-    const x = Math.round(target.x + (target.width - SIZE.width) / 2);
-    const y = Math.min(Math.round(target.y + target.height + 10), area.y + area.height - SIZE.height - 8);
-    const [currentX, currentY] = this.window.getPosition();
-    if (currentX !== x || currentY !== y) this.window.setPosition(x, y);
+    const { window } = this;
+    if (!window) return;
+    if (target) {
+      const { x, y } = besideSettings(target, screen.getDisplayMatching(target).workArea);
+      const [currentX, currentY] = window.getPosition();
+      if (currentX !== x || currentY !== y) window.setPosition(x, y);
+    }
+    if (!window.isVisible() && (target || Date.now() - this.openedAt > 4000)) window.showInactive();
   }
 }
 
