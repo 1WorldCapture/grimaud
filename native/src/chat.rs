@@ -1,5 +1,7 @@
 //! 中间的对话栏。每个应用一份，切走再回来，没发出去的草稿还在。
 
+use std::sync::Arc;
+
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -16,6 +18,7 @@ use gpui_kit::*;
 use crate::agent::{Agent, Ask, Item};
 use crate::policy::parse_web_url;
 use crate::shell::drag_area;
+use crate::theme::app_tile;
 
 pub enum ChatEvent {
     Remove,
@@ -24,8 +27,7 @@ pub enum ChatEvent {
 
 pub struct Chat {
     name: String,
-    /// 还没说过话时显示
-    hint: &'static str,
+    icon: Option<Arc<Image>>,
     agent: Entity<Agent>,
     composer: Entity<TextareaState>,
     scroll: ScrollHandle,
@@ -35,7 +37,13 @@ pub struct Chat {
 impl EventEmitter<ChatEvent> for Chat {}
 
 impl Chat {
-    pub fn new(name: String, hint: &'static str, agent: Entity<Agent>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        name: String,
+        icon: Option<Arc<Image>>,
+        agent: Entity<Agent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let composer = cx.new(|cx| {
             let mut state =
                 TextareaState::new(window, cx).auto_grow(2, 8).placeholder(format!("让 {name} 的 agent 做点什么"));
@@ -56,7 +64,12 @@ impl Chat {
         });
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();
-        Self { name, hint, agent, composer, scroll, _subscriptions: vec![on_composer, on_agent] }
+        Self { name, icon, agent, composer, scroll, _subscriptions: vec![on_composer, on_agent] }
+    }
+
+    pub fn set_icon(&mut self, icon: Arc<Image>, cx: &mut Context<Self>) {
+        self.icon = Some(icon);
+        cx.notify();
     }
 
     pub fn composer(&self) -> &Entity<TextareaState> {
@@ -123,6 +136,32 @@ impl Chat {
             .child(
                 button("collapse", "icons/panel-left-close.svg", "收起对话栏，给应用腾地方")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Collapse))),
+            )
+    }
+
+    /// 还没说过话时，在中间打个招呼
+    fn welcome(&self, cx: &App) -> impl IntoElement {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .px_6()
+            .gap_2()
+            .text_center()
+            .child(app_tile(&self.name, self.icon.clone(), 52.).mb_2())
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("你好，我是 {} 的 agent", self.name)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("我可以帮你操作这个应用，告诉我要做什么就行。"),
             )
     }
 
@@ -233,29 +272,28 @@ impl Render for Chat {
         let streaming = agent.streaming().to_string();
         let items: Vec<_> =
             agent.transcript().iter().enumerate().map(|(index, item)| Self::item(index, item, cx)).collect();
+        let empty = items.is_empty();
         v_flex()
             .size_full()
             .bg(theme.background)
             .child(self.header(running, cx))
-            .child(
-                v_flex()
-                    .id("messages")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px_4()
-                    .py_2()
-                    .gap_3()
-                    .line_height(relative(1.55))
-                    .when(items.is_empty(), |this| {
-                        this.child(
-                            div().text_color(theme.muted_foreground).child(self.hint),
-                        )
-                    })
-                    .children(items)
-                    .when(!streaming.trim().is_empty(), |this| this.child(reply("streaming", streaming))),
-            )
+            .when(empty, |this| this.child(self.welcome(cx)))
+            .when(!empty, |this| {
+                this.child(
+                    v_flex()
+                        .id("messages")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px_4()
+                        .py_2()
+                        .gap_3()
+                        .line_height(relative(1.55))
+                        .children(items)
+                        .when(!streaming.trim().is_empty(), |this| this.child(reply("streaming", streaming))),
+                )
+            })
             .when_some(ask.as_ref(), |this, ask| this.child(self.ask(ask, cx)))
             .child(self.composer_view(running, ask.is_some(), cx))
     }

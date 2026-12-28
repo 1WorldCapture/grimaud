@@ -93,7 +93,11 @@ impl Shell {
         if let Err(error) = self.store.save_icon(id, png) {
             tracing::warn!("没能保存图标：{error:#}");
         }
-        self.icons.insert(id.into(), Arc::new(Image::from_bytes(ImageFormat::Png, png.into())));
+        let icon = Arc::new(Image::from_bytes(ImageFormat::Png, png.into()));
+        if let Some(chat) = self.chats.get(id) {
+            chat.update(cx, |chat, cx| chat.set_icon(icon.clone(), cx));
+        }
+        self.icons.insert(id.into(), icon);
         cx.notify();
     }
 

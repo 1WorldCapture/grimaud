@@ -173,11 +173,8 @@ impl Shell {
                     return self.report("没能打开这个应用", error, window, cx);
                 }
             };
-            let hint = match app.surface {
-                Surface::Web { .. } => "先在右侧登录，然后告诉它要做什么。",
-                Surface::Desktop(_) => "它会在后台操作这个软件，右侧是实时画面。告诉它要做什么。",
-            };
-            let chat = cx.new(|cx| Chat::new(app.name.clone(), hint, agent.clone(), window, cx));
+            let icon = self.icons.get(id).cloned();
+            let chat = cx.new(|cx| Chat::new(app.name.clone(), icon, agent.clone(), window, cx));
             let on_chat = cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
                 ChatEvent::Remove => this.confirm_remove(window, cx),
                 ChatEvent::Collapse => this.toggle_chat(cx),
