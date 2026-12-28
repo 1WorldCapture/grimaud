@@ -6,7 +6,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use crate::chat::Item;
+use crate::agent::Item;
 use crate::ime;
 use crate::shell::Shell;
 
@@ -125,6 +125,49 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 })
                 .map_err(fail)?;
         }
+        "say" => {
+            window
+                .update(cx, |_, window, cx| {
+                    let chat = shell.read(cx).chat().cloned().ok_or("没有打开应用")?;
+                    chat.update(cx, |chat, cx| chat.composer().update(cx, |composer, cx| composer.set_value(rest, window, cx)));
+                    chat.update(cx, |chat, cx| chat.send(window, cx));
+                    Ok::<_, String>(())
+                })
+                .map_err(fail)??;
+        }
+        "answer" | "stop" | "reset" => cx.update(|cx| {
+            let agent = shell.read(cx).chat().map(|chat| chat.read(cx).agent().clone()).ok_or("没有打开应用")?;
+            agent.update(cx, |agent, cx| {
+                match command {
+                    "answer" => agent.answer(rest == "yes", cx),
+                    "stop" => agent.stop(),
+                    _ => agent.reset(cx).map_err(fail)?,
+                }
+                Ok::<_, String>(())
+            })
+        })?,
+        "settings" => {
+            window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.open_settings(window, cx))).map_err(fail)?;
+        }
+        // connect 网址 密钥；choose 模型；save
+        "connect" | "choose" | "save" => window
+            .update(cx, |_, window, cx| {
+                let settings = shell.read(cx).settings().ok_or("没有打开设置")?;
+                settings.update(cx, |settings, cx| match command {
+                    "connect" => {
+                        let (url, key) = rest.split_once(' ').unwrap_or((rest, ""));
+                        let (url_field, key_field) = settings.fields();
+                        let (url_field, key_field) = (url_field.clone(), key_field.clone());
+                        url_field.update(cx, |field, cx| field.set_value(url.to_string(), window, cx));
+                        key_field.update(cx, |field, cx| field.set_value(key.to_string(), window, cx));
+                        settings.connect(cx);
+                    }
+                    "choose" => settings.choose(rest, cx),
+                    _ => settings.save(cx),
+                });
+                Ok::<_, String>(())
+            })
+            .map_err(fail)??,
         "dark" | "light" => cx.update(|cx| {
             let mode = if command == "dark" { ThemeMode::Dark } else { ThemeMode::Light };
             Theme::change(mode, None, cx);
@@ -140,6 +183,9 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
     let panel = shell.panel().map(|panel| panel.read(cx));
     let page = panel.map(|panel| panel.page().read(cx));
     let chat = shell.chat().map(|chat| chat.read(cx));
+    let agent = chat.map(|chat| chat.agent().read(cx));
+    let settings = shell.settings();
+    let settings = settings.as_ref().map(|settings| settings.read(cx));
     let size = window.viewport_size();
     json!({
         "pid": std::process::id(),
@@ -158,10 +204,19 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "notice": panel.is_some_and(|panel| panel.has_notice()),
         "address": panel.map(|panel| panel.address().read(cx).value().to_string()),
         "composer": chat.map(|chat| chat.composer().read(cx).value().to_string()),
-        "messages": chat.map(|chat| chat.items().iter().filter_map(|item| match item {
+        "messages": agent.map(|agent| agent.transcript().iter().filter_map(|item| match item {
             Item::User(text) => Some(text.clone()),
-            Item::Notice(_) => None,
+            _ => None,
         }).collect::<Vec<_>>()),
+        "transcript": agent.map(|agent| agent.transcript()),
+        "running": agent.is_some_and(|agent| agent.is_running()),
+        "ask": agent.and_then(|agent| agent.pending()).map(|ask| ask.title.clone()),
+        "settings": settings.map(|settings| json!({
+            "busy": settings.is_busy(),
+            "error": settings.error(),
+            "vision": settings.vision(),
+            "models": settings.connection().map(|connection| connection.models.len()),
+        })),
         "size": [f32::from(size.width), f32::from(size.height)],
         "panelLeft": shell.panel_left(),
     })

@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_web::{DialogKind, Disposition, FileChooser, JsDialog, Profile, WebView, WebViewEvent};
 
+use crate::agent::Rules;
 use crate::page_fit::{Fits, MEASURE, Measured};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
 use crate::reveal::{BAR_HEIGHT, Reveal};
@@ -43,6 +44,7 @@ pub enum Command {
 pub struct WebPanel {
     app: AppConfig,
     view: Entity<WebView>,
+    rules: Rc<Rules>,
     /// 网页打开的登录弹窗，保留着才能把结果传回原来的页面
     popup: Option<Entity<WebView>>,
     address: Entity<InputState>,
@@ -63,8 +65,12 @@ pub struct WebPanel {
 impl WebPanel {
     pub fn new(app: AppConfig, profile: &Profile, fits: Rc<RefCell<Fits>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.new(|cx| WebView::new(profile, app.url(), cx));
-        // 只让主页面去普通网页。弹窗会沿用这条规则，它们常从 about:blank 开始
-        view.read(cx).set_navigation_guard(|url| url == "about:blank" || parse_web_url(url).is_some());
+        // 只让主页面去普通网页，agent 工作时只能留在允许的网站。弹窗会沿用这条规则，它们常从 about:blank 开始
+        let rules = Rules::new(app.url(), app.allowed_hosts().to_vec());
+        view.read(cx).set_navigation_guard({
+            let rules = rules.clone();
+            move |url| rules.may_go(url)
+        });
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("网址"));
         let on_address = cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -80,6 +86,7 @@ impl WebPanel {
             last_host: host_of(app.url()).unwrap_or_default(),
             app,
             view: view.clone(),
+            rules,
             popup: None,
             address,
             reveal: Reveal::default(),
@@ -100,6 +107,15 @@ impl WebPanel {
     /// 面板里正显示的网页：有弹窗时是弹窗
     pub fn page(&self) -> &Entity<WebView> {
         self.popup.as_ref().unwrap_or(&self.view)
+    }
+
+    /// agent 操作的总是应用自己的页面，不碰登录弹窗
+    pub fn view(&self) -> &Entity<WebView> {
+        &self.view
+    }
+
+    pub fn rules(&self) -> &Rc<Rules> {
+        &self.rules
     }
 
     pub fn has_popup(&self) -> bool {
@@ -193,10 +209,15 @@ impl WebPanel {
         }
     }
 
-    /// 页面的 alert 和 confirm。prompt 当作取消，和 Electron 版一样
+    /// 页面的 alert 和 confirm。prompt 当作取消；agent 工作时全部取消并告诉它，不等用户
     fn ask(&mut self, view: &Entity<WebView>, dialog: &JsDialog, window: &mut Window, cx: &mut Context<Self>) {
+        let working = self.rules.is_working();
+        if working {
+            let message: String = dialog.message.chars().take(500).collect();
+            self.rules.note(format!("页面弹出对话框，已取消：{message}"));
+        }
         let view = view.downgrade();
-        if dialog.kind == DialogKind::Prompt {
+        if working || dialog.kind == DialogKind::Prompt {
             cx.defer(move |cx| {
                 view.update(cx, |view, _| view.answer_dialog(false, None)).ok();
             });
@@ -375,6 +396,7 @@ impl WebPanel {
         self.hide_bar(window, cx);
         if let Some(url) = target {
             self.gave_up = false;
+            self.rules.typed(url.as_str());
             self.page().update(cx, |page, _| page.load_url(url.as_str()));
         }
     }

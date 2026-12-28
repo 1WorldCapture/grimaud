@@ -26,7 +26,7 @@ export async function startFakeModel() {
       requests.push(body);
       const step = script.shift() ?? [say("脚本用完了")];
       try {
-        blocks = typeof step === "function" ? step(body) : step;
+        blocks = typeof step === "function" ? await step(body) : step;
       } catch (error) {
         // 断言失败时让这一轮正常结束，测试才能收尾；错误由 check() 抛出
         failure ??= error;

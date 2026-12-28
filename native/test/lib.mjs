@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
@@ -61,6 +61,8 @@ export async function startSite(port = 0) {
     if (url.pathname === "/file") {
       return response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="grimaud-test.bin"' }).end("grimaud");
     }
+    if (url.pathname === "/done") return response.writeHead(200, headers).end(PAGE.replace("<main>", `<main>收到 ${url.searchParams.get("q")}`));
+    if (url.pathname === "/form") return response.writeHead(200, headers).end(FORM.replace("OTHER", `http://localhost:${server.address().port}/home`));
     response.writeHead(200, headers).end(PAGES[url.pathname] ?? PAGE);
   });
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
@@ -103,12 +105,16 @@ ${PAINTED}
 /** 仿 Google 日历：整页不能横向滚动，顶栏最少要 1150 宽，右边的按钮会被切掉 */
 const WIDE = `<!doctype html><meta charset="utf-8"><title>宽页面</title>
 <style>html,body{margin:0;height:100%;overflow:hidden}#app{width:100%;height:100%;overflow:hidden}header{min-width:1150px;display:flex;justify-content:space-between;background:#cfe8ff;padding:10px;box-sizing:border-box}</style>
-<div id="app"><header><button>菜单</button><button id="last">最右边</button></header></div>`;
+<div id="app"><header><button>菜单</button><button id="last" onclick="document.title='点到头像'">最右边</button></header></div>`;
 
 /** 仿登录弹窗：结果传回打开它的页面 */
 const OPENER = `<!doctype html><meta charset="utf-8"><title>打开弹窗</title><button id="go" style="width:300px;height:200px" onclick="open('/child','login','width=400,height=300')">登录</button>
 <script>var got = null; addEventListener('message', (event) => got = event.data)</script>`;
 const CHILD = `<!doctype html><meta charset="utf-8"><title>弹窗</title>弹窗<script>var hasOpener = !!opener; function finish() { opener.postMessage('token', '*'); close(); }</script>`;
+
+const FORM = `<!doctype html><meta charset="utf-8"><title>表单</title><h1>填写</h1>
+<form action="/done"><label>内容 <input name="q"></label><select aria-label="分类"><option>工作</option><option>私人</option></select></form>
+<button onclick="document.title='点到了'">点我</button><button onclick="alert('小心'); document.title='弹过了'">弹框</button><a href="OTHER">别的网站</a>`;
 
 const PAGES = { "/animate": ANIMATED, "/wide": WIDE, "/opener": OPENER, "/child": CHILD };
 
@@ -140,12 +146,12 @@ export async function control(port) {
 
 let nextPort = 19_300 + (process.pid % 500);
 
-/** 打开应用。background 为真时不抢焦点 */
+/** 打开应用。background 为真时不抢焦点。不是 .app 时直接运行，在 Linux 上测没有网页的部分用 */
 export async function openApp(bundle, { data, background = false, keychain = false }) {
   const port = nextPort++;
   const flags = background ? ["-g"] : [];
   const args = ["--data", data, "--control", String(port), ...(keychain ? ["--keychain"] : [])];
-  const launched = probe("launch", bundle, ...flags, "-n", "-a", bundle, "--args", ...args, ...(background ? ["--background"] : []));
+  const launched = !bundle.endsWith(".app") ? { pid: spawn(bundle, args, { stdio: "inherit" }).pid } : probe("launch", bundle, ...flags, "-n", "-a", bundle, "--args", ...args, ...(background ? ["--background"] : []));
   const { send, close } = await control(port);
   const quit = async () => {
     await send("quit").catch(() => {});

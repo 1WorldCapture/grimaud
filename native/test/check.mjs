@@ -151,6 +151,7 @@ try {
   await step("拖宽对话栏后重新适配，用户自己调过就不再动", async () => {
     const before = (await status()).zoom;
     await app.send(`down ${left} 400`);
+    await sleep(100); // 接住拖动的那一层下一帧才出现
     await app.send(`drag ${left + 40} 400`);
     await app.send(`drag ${left + 60} 400`);
     await app.send(`up ${left + 60} 400`);
@@ -159,6 +160,7 @@ try {
     await app.send("key cmd-=");
     const chosen = (await status()).zoom;
     await app.send(`down ${left + 60} 400`);
+    await sleep(100);
     await app.send(`drag ${left} 400`);
     await app.send(`up ${left} 400`);
     await sleep(1200);
@@ -182,6 +184,7 @@ try {
     const file = join(data, "downloads/grimaud-test.bin");
     await until(() => existsSync(file), "文件下载完");
     await until(async () => (await readFile(file, "utf8")) === "grimaud", "内容完整");
+    await sleep(400);
     shoot("download");
   });
   await step("网站打不开时说明原因，恢复后能重试", async () => {
@@ -209,6 +212,7 @@ try {
       await app.send("focus page");
       await evaluate(`(document.getElementById('${id}').focus(), log.length = 0, true)`);
       await sleep(200); // 焦点要等下一帧才生效
+      assert.equal(await evaluate(`document.hasFocus() && document.activeElement.id`), id, "网页有焦点");
       for (const text of ["n", "ni", "ni h", "ni hao"]) { await app.send(`mark ${text}`); await sleep(40); }
       await until(async () => (await evaluate(read)).trim() === "ni hao", "拼音显示在光标处", 3000);
       await app.send("commit 你好");

@@ -19,6 +19,16 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-channel = "2"
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# 和 yoagent 用同一个版本
+reqwest = { version = "0.13", features = ["json"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+# 一个人维护的项目，锁定版本，升级前先看改动
+yoagent = "=0.16.5"
 raw-window-handle = "0.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -31,6 +41,7 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSRange", "NSGeom
 dispatch2 = "0.3"
 cef = { version = "=154.5.0", default-features = false, features = ["build-util", "sandbox"] }
 semver = "1"
+security-framework = "3"
 
 [workspace]
 members = ["crates/gpui-web"]

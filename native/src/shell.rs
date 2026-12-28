@@ -9,15 +9,19 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::Notification,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_web::{HoleBackground, Profile};
 
+use crate::agent::models::Models;
+use crate::agent::{self, Agent};
 use crate::add_app::{AddApp, Submit};
 use crate::chat::{Chat, ChatEvent};
 use crate::page_fit::Fits;
+use crate::settings::{Done, Settings};
 use crate::store::{App as AppConfig, Layout, Store};
 use crate::theme::app_icon;
 use crate::web::{Command, WebPanel};
@@ -27,12 +31,13 @@ pub const DOCK_WIDTH: f32 = 84.;
 actions!(
     grimaud,
     [
-        OpenAddress, Back, Forward, Reload, Home, ZoomIn, ZoomOut, ZoomAuto, AddNew, ToggleChat, Minimize, Zoom, ToggleFullscreen
+        OpenAddress, Back, Forward, Reload, Home, ZoomIn, ZoomOut, ZoomAuto, AddNew, OpenSettings, ToggleChat, Minimize, Zoom, ToggleFullscreen
     ]
 );
 
 pub struct Shell {
     store: Store,
+    models: Rc<Models>,
     profile: Profile,
     fits: Rc<RefCell<Fits>>,
     selected: Option<String>,
@@ -40,14 +45,16 @@ pub struct Shell {
     panels: HashMap<String, Entity<WebPanel>>,
     resizing: bool,
     focus: FocusHandle,
-    adding: Option<Subscription>,
-    subscriptions: HashMap<String, Subscription>,
+    dialog: Option<Subscription>,
+    settings: Option<WeakEntity<Settings>>,
+    subscriptions: HashMap<String, Vec<Subscription>>,
 }
 
 impl Shell {
-    pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Store, models: Rc<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
             store,
+            models,
             profile: Profile::default_profile(),
             fits: Rc::default(),
             selected: None,
@@ -55,7 +62,8 @@ impl Shell {
             panels: HashMap::new(),
             resizing: false,
             focus: cx.focus_handle(),
-            adding: None,
+            dialog: None,
+            settings: None,
             subscriptions: HashMap::new(),
         };
         // 菜单的动作从焦点往上找，所以一开始就要有焦点
@@ -78,6 +86,10 @@ impl Shell {
         self.chats.get(self.selected.as_deref()?)
     }
 
+    fn agent<'a>(&self, id: &str, cx: &'a App) -> Option<&'a Agent> {
+        Some(self.chats.get(id)?.read(cx).agent().read(cx))
+    }
+
     pub fn panel(&self) -> Option<&Entity<WebPanel>> {
         self.panels.get(self.selected.as_deref()?)
     }
@@ -96,16 +108,41 @@ impl Shell {
         if !self.panels.contains_key(id) {
             let (profile, fits) = (self.profile.clone(), self.fits.clone());
             let panel = cx.new(|cx| WebPanel::new(app.clone(), &profile, fits, window, cx));
-            self.panels.insert(id.into(), panel);
-            let chat = cx.new(|cx| Chat::new(app.name.clone(), window, cx));
-            let subscription = cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
+            let (view, rules) = (panel.read(cx).view().clone(), panel.read(cx).rules().clone());
+            let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), view, rules) {
+                Ok(agent) => cx.new(|_| agent),
+                Err(error) => {
+                    panel.update(cx, |panel, cx| panel.close(cx));
+                    return self.report("没能打开这个应用", error, window, cx);
+                }
+            };
+            let chat = cx.new(|cx| Chat::new(app.name.clone(), agent.clone(), window, cx));
+            let on_chat = cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
                 ChatEvent::Remove => this.confirm_remove(window, cx),
                 ChatEvent::Collapse => this.toggle_chat(cx),
             });
+            let on_agent = cx.subscribe_in(&agent, window, move |this, _, event, window, cx| match event {
+                agent::Event::HostAllowed(host) => {
+                    if let Err(error) = this.store.allow_host(&app.id, host) {
+                        this.report("没能记住这个网站", error, window, cx);
+                    }
+                }
+                // 对话栏收着就看不到问题，agent 会一直等
+                agent::Event::Asking if this.selected.as_ref() == Some(&app.id) && this.store.layout.chat_collapsed => {
+                    this.toggle_chat(cx);
+                }
+                agent::Event::Asking => {}
+            });
+            // 应用栏上要显示谁在工作、谁在等回答
+            let on_change = cx.observe(&agent, |_, _, cx| cx.notify());
+            self.panels.insert(id.into(), panel);
             self.chats.insert(id.into(), chat);
-            self.subscriptions.insert(id.into(), subscription);
+            self.subscriptions.insert(id.into(), vec![on_chat, on_agent, on_change]);
         }
         self.selected = Some(id.into());
+        if self.agent(id, cx).is_some_and(|agent| agent.pending().is_some()) && self.store.layout.chat_collapsed {
+            self.toggle_chat(cx);
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -134,6 +171,10 @@ impl Shell {
     }
 
     pub fn remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // 确认框开着的时候 agent 可能又开始工作了
+        if self.agent(id, cx).is_some_and(Agent::is_running) {
+            return self.report("没能移除", anyhow::anyhow!("请先停止当前任务"), window, cx);
+        }
         if let Err(error) = self.store.remove(id) {
             return self.report("没能移除", error, window, cx);
         }
@@ -157,7 +198,7 @@ impl Shell {
 
     pub fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|cx| AddApp::new(window, cx));
-        self.adding = Some(cx.subscribe_in(&form, window, |this, form, submit: &Submit, window, cx| {
+        self.dialog = Some(cx.subscribe_in(&form, window, |this, form, submit: &Submit, window, cx| {
             match this.add_web(&submit.url, &submit.name, window, cx) {
                 Ok(()) => window.close_all_dialogs(cx),
                 Err(error) => form.update(cx, |form, cx| form.fail(format!("{error:#}"), cx)),
@@ -166,6 +207,20 @@ impl Shell {
         let focus = form.focus_handle(cx);
         window.open_dialog(cx, move |dialog, _, _| dialog.title("添加应用").w(px(440.)).child(form.clone()));
         window.defer(cx, move |window, cx| focus.focus(window, cx));
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| Settings::new(self.models.clone(), window, cx));
+        self.dialog = Some(cx.subscribe_in(&form, window, |_, _, _: &Done, window, cx| window.close_all_dialogs(cx)));
+        self.settings = Some(form.downgrade());
+        let focus = form.focus_handle(cx);
+        window.open_dialog(cx, move |dialog, _, _| dialog.title("模型设置").w(px(460.)).child(form.clone()));
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+    }
+
+    /// 正开着的设置，自动测试用
+    pub fn settings(&self) -> Option<Entity<Settings>> {
+        self.settings.as_ref()?.upgrade()
     }
 
     pub fn toggle_chat(&mut self, cx: &mut Context<Self>) {
@@ -244,9 +299,29 @@ impl Shell {
                     .gap_1p5()
                     .children(self.store.apps().iter().map(|app| {
                         let id = app.id.clone();
+                        let agent = self.agent(&id, cx);
+                        let badge = match agent {
+                            Some(agent) if agent.pending().is_some() => Some(("在等你回答", theme.warning)),
+                            Some(agent) if agent.is_running() => Some(("正在工作", theme.primary)),
+                            _ => None,
+                        };
                         item(
                             ElementId::Name(app.id.clone().into()),
-                            app_icon(&app.name, 40.),
+                            app_icon(&app.name, 40.).relative().when_some(badge, |this, (tip, color)| {
+                                this.child(
+                                    div()
+                                        .id("badge")
+                                        .absolute()
+                                        .top(px(-3.))
+                                        .right(px(-3.))
+                                        .size(px(12.))
+                                        .rounded_full()
+                                        .border_2()
+                                        .border_color(theme.sidebar)
+                                        .bg(color)
+                                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)),
+                                )
+                            }),
                             app.name.clone().into(),
                             self.selected.as_ref() == Some(&app.id),
                         )
@@ -257,17 +332,27 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
                     ),
             )
-            .when(self.selected.is_some() && self.store.layout.chat_collapsed, |this| {
-                this.child(
-                    h_flex().justify_center().child(
-                        Button::new("open-chat")
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .when(self.selected.is_some() && self.store.layout.chat_collapsed, |this| {
+                        this.child(
+                            Button::new("open-chat")
+                                .ghost()
+                                .icon(Icon::default().path("icons/panel-left.svg"))
+                                .tooltip("打开对话栏")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_chat(cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("settings")
                             .ghost()
-                            .icon(Icon::default().path("icons/panel-left.svg"))
-                            .tooltip("打开对话栏")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_chat(cx))),
+                            .icon(Icon::default().path("icons/settings.svg"))
+                            .tooltip("模型设置")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
-                )
-            })
+            )
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -394,6 +479,7 @@ impl Render for Shell {
             .on_action(on!(ZoomOut, command(Command::ZoomOut)))
             .on_action(on!(ZoomAuto, command(Command::ZoomAuto)))
             .on_action(on!(AddNew, Self::open_add))
+            .on_action(on!(OpenSettings, Self::open_settings))
             .on_action(on!(ToggleChat, |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.toggle_chat(cx)))
             .on_action(on!(Minimize, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.minimize_window()))
             .on_action(on!(Zoom, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.zoom_window()))

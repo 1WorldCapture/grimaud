@@ -2,12 +2,14 @@
 //! 界面用 GPUI 画，网页用内嵌的 Chromium（CEF）显示。
 
 mod add_app;
+mod agent;
 mod chat;
 mod control;
 mod ime;
 mod page_fit;
 mod policy;
 mod reveal;
+mod settings;
 mod shell;
 mod store;
 mod testing;
@@ -21,6 +23,8 @@ use std::time::Duration;
 use gpui_kit::component::{Theme, input};
 use gpui_kit::*;
 use gpui_web::{RemoteDebugging, RuntimeOptions};
+
+use agent::models::{Keys, Models};
 use shell::*;
 
 actions!(grimaud, [Quit, Hide, HideOthers, ShowAll]);
@@ -96,6 +100,8 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let data = options.data.unwrap_or_else(default_data_dir);
     std::fs::create_dir_all(&data)?;
     let store = store::Store::open(&data)?;
+    let keys = if testing && !options.keychain { Keys::memory() } else { Keys::Keychain };
+    let models = Models::open(data.join("model.json"), keys)?;
 
     gpui_kit::init(cx);
     theme::init(cx);
@@ -135,7 +141,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     };
     let (window, shell) = gpui_kit::open_window(window_options, cx, move |window, cx| {
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
-        cx.new(|cx| Shell::new(store, window, cx))
+        cx.new(|cx| Shell::new(store, models, window, cx))
     })?;
     // 组件库会给整个窗口铺底色，盖住下面的网页；底色改由 HoleBackground 画
     if let Some(root) = window.downcast::<gpui_kit::base::Root>() {
@@ -191,6 +197,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", AddNew, None),
         KeyBinding::new("cmd-\\", ToggleChat, None),
         KeyBinding::new("cmd-l", OpenAddress, None),
@@ -217,6 +224,8 @@ fn bind(cx: &mut App) {
     };
     cx.set_menus([
         Menu::new("Grimaud").items([
+            item("模型设置", Box::new(OpenSettings)),
+            MenuItem::separator(),
             MenuItem::os_submenu("服务", SystemMenuType::Services),
             MenuItem::separator(),
             item("隐藏 Grimaud", Box::new(Hide)),

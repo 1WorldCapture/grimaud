@@ -31,6 +31,11 @@ impl App {
         let Surface::Web { url, .. } = &self.surface;
         url
     }
+
+    pub fn allowed_hosts(&self) -> &[String] {
+        let Surface::Web { allowed_hosts, .. } = &self.surface;
+        allowed_hosts
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +116,16 @@ impl Store {
         Ok(())
     }
 
+    /// 记住用户允许这个应用的 agent 去的网站
+    pub fn allow_host(&mut self, id: &str, host: &str) -> Result<()> {
+        let Some(app) = self.apps.iter_mut().find(|app| app.id == id) else { bail!("应用不存在") };
+        let Surface::Web { allowed_hosts, .. } = &mut app.surface;
+        if !allowed_hosts.iter().any(|item| item == host) {
+            allowed_hosts.push(host.into());
+        }
+        self.save_apps()
+    }
+
     fn save_apps(&self) -> Result<()> {
         write_json(&self.root.join("apps.json"), &self.apps)
     }
@@ -158,7 +173,10 @@ mod tests {
         store.remove(&mail.id).unwrap();
         assert!(!store.app_dir(&mail.id).exists());
         assert!(store.remove("../..").is_err());
-        assert_eq!(Store::open(&root).unwrap().apps(), [docs]);
+        store.allow_host(&docs.id, "drive.test").unwrap();
+        let apps = Store::open(&root).unwrap().apps;
+        assert_eq!((apps.len(), &apps[0].id), (1, &docs.id));
+        assert_eq!(apps[0].allowed_hosts(), ["drive.test"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

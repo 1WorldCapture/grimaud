@@ -116,8 +116,14 @@ impl WebView {
         for event in events {
             let event = match event {
                 PageEvent::Title => WebViewEvent::TitleChanged,
-                PageEvent::Url => WebViewEvent::UrlChanged,
-                PageEvent::Loading => WebViewEvent::LoadingChanged,
+                PageEvent::Url => {
+                    self.refocus();
+                    WebViewEvent::UrlChanged
+                }
+                PageEvent::Loading => {
+                    self.refocus();
+                    WebViewEvent::LoadingChanged
+                }
                 PageEvent::Favicon => WebViewEvent::FaviconChanged,
                 PageEvent::LoadFailed => WebViewEvent::LoadFailed,
                 PageEvent::NavigationBlocked(url) => WebViewEvent::NavigationBlocked { url },
@@ -176,6 +182,16 @@ impl WebView {
 
     fn main_frame(&self) -> Option<Frame> {
         self.browser()?.main_frame()
+    }
+
+    /// Going to another site gives the page a new renderer, which doesn't
+    /// know that it has focus: typing would go nowhere.
+    fn refocus(&self) {
+        if self.focused
+            && let Some(host) = self.host()
+        {
+            host.set_focus(1);
+        }
     }
 
     fn focused_frame(&self) -> Option<Frame> {
