@@ -62,6 +62,19 @@ export class PageFit {
     this.timers = [];
   }
 
+  /** 用户自己调缩放。reset 是回到自动大小 */
+  zoom(change: "in" | "out" | "reset"): void {
+    const host = parseWebUrl(this.contents.getURL())?.host;
+    if (!host) return;
+    if (change === "reset") {
+      this.contents.setZoomFactor(applied.get(host) ?? 1);
+      this.schedule(0);
+    } else {
+      const next = this.contents.getZoomFactor() * (change === "in" ? 1.1 : 1 / 1.1);
+      this.contents.setZoomFactor(Math.min(3, Math.max(0.3, next)));
+    }
+  }
+
   schedule(...delays: number[]): void {
     this.clear();
     this.timers = delays.map((delay) => setTimeout(() => void this.fit(3).catch(() => {}), delay));

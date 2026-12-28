@@ -19,7 +19,8 @@ export async function launch(dataDir) {
   app.process().stderr.on("data", (chunk) => process.env.VERBOSE && process.stderr.write(chunk));
   // 测试机没有钥匙串服务，允许用简单加密，好走完真实的保存流程
   if (process.platform === "linux") await app.evaluate(({ safeStorage }) => safeStorage.setUsePlainTextEncryption(true));
-  const ui = await app.firstWindow();
+  // 地址栏也是一个页面，要按地址认出主界面
+  const ui = await until(() => app.windows().find((page) => page.url().endsWith("/index.html")), "Grimaud 窗口");
   ui.setDefaultTimeout(15_000);
   ui.on("pageerror", (error) => console.error("界面报错：", error));
   await ui.locator(".shell").waitFor();

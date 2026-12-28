@@ -34,6 +34,10 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 - **模型**：`src/main/models.ts`。先按 OpenAI 格式拉模型列表，不行再按 Anthropic 格式；保存前会真的发一句话试用。
 - **授权悬浮窗**：`src/main/permission-guide.ts`。
 
+## 网页面板
+
+网页应用不当浏览器用，地址栏平时藏着（`src/main/web-bar.ts`）。光标在网页最顶端停约半秒，或按 Cmd+L，它会浮在网页上面。后退、前进、刷新、缩放在“网页”菜单里，都有快捷键。网页跳到别的网站时，顶端会亮几秒当前域名；打不开时面板里直接给重试。
+
 ## 安全
 
 - agent 默认只能操作自己应用的网站，去别的网站要先问。点链接和跳转也会被拦。
