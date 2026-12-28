@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::policy::parse_web_url;
+use crate::dock::{Dock, Place};
+use crate::policy::{host_of, parse_web_url};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct App {
@@ -37,40 +38,111 @@ pub struct DesktopApp {
     pub launch_path: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
-    pub chat_width: f32,
+    /// 用户自己拖过的宽度；没拖过就随窗口变
+    pub chat_width: Option<f32>,
     pub chat_collapsed: bool,
 }
 
 impl Layout {
-    pub const DEFAULT_WIDTH: f32 = 360.;
-
     pub fn clamp(width: f32) -> f32 {
         width.clamp(260., 640.).round()
     }
-}
 
-impl Default for Layout {
-    fn default() -> Self {
-        Self { chat_width: Self::DEFAULT_WIDTH, chat_collapsed: false }
+    pub fn chat_width(&self, window: f32) -> f32 {
+        self.chat_width.unwrap_or_else(|| (window * 0.22).clamp(280., 360.).round())
     }
 }
 
 pub struct Store {
     root: PathBuf,
     apps: Vec<App>,
+    dock: Dock,
     pub layout: Layout,
 }
 
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
-        let apps = read_json(&root.join("apps.json"))?;
+        let apps: Vec<App> = read_json(&root.join("apps.json"))?;
         // 布局坏了用默认的就行，不值得拦住启动
         let layout: Layout = read_json(&root.join("layout.json")).unwrap_or_default();
-        let layout = Layout { chat_width: Layout::clamp(layout.chat_width), ..layout };
-        Ok(Self { root: root.into(), apps, layout })
+        // 早先的版本会把默认的 360 也存下来，那不是用户选的
+        let chat_width = layout.chat_width.filter(|width| *width != 360.).map(Layout::clamp);
+        let mut dock: Dock = read_json(&root.join("dock.json")).unwrap_or_default();
+        dock.sync(apps.iter().map(|app| app.id.as_str()));
+        Ok(Self { root: root.into(), apps, dock, layout: Layout { chat_width, ..layout } })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn dock(&self) -> &Dock {
+        &self.dock
+    }
+
+    fn save_dock(&self) -> Result<()> {
+        write_json(&self.root.join("dock.json"), &self.dock)
+    }
+
+    /// 移动应用栏里的应用或组。新建了组时返回它的 id
+    pub fn place(&mut self, id: &str, place: &Place) -> Result<Option<String>> {
+        let name = match place {
+            Place::Into(target) => self.shared_name([id, target]),
+            _ => None,
+        };
+        let created = self.dock.place(id, place, || name.unwrap_or_else(|| "新的组".into()));
+        self.save_dock()?;
+        Ok(created)
+    }
+
+    /// 两个应用是同一家网站时，用网站的名字给组起名，例如 mail.google.com 和 calendar.google.com 叫 Google
+    fn shared_name(&self, ids: [&str; 2]) -> Option<String> {
+        let site = |id: &str| {
+            let Surface::Web { url, .. } = &self.get(id)?.surface else { return None };
+            let host = host_of(url)?;
+            let (rest, end) = host.rsplit_once('.')?;
+            let name = rest.rsplit('.').next()?;
+            // 短的多半是 co.uk、com.cn 这种后缀，不是名字
+            (name.len() > 3 && end.parse::<u8>().is_err()).then(|| name.to_string())
+        };
+        let name = site(ids[0]).filter(|name| site(ids[1]).as_ref() == Some(name))?;
+        Some(name[..1].to_uppercase() + &name[1..])
+    }
+
+    pub fn toggle_group(&mut self, id: &str) -> Result<()> {
+        let group = self.dock.group_mut(id).context("没有这个组")?;
+        group.open = !group.open;
+        self.save_dock()
+    }
+
+    pub fn rename_group(&mut self, id: &str, name: &str) -> Result<()> {
+        let group = self.dock.group_mut(id).context("没有这个组")?;
+        if !name.trim().is_empty() {
+            group.name = name.trim().into();
+        }
+        self.save_dock()
+    }
+
+    pub fn dissolve_group(&mut self, id: &str) -> Result<()> {
+        self.dock.dissolve(id);
+        self.save_dock()
+    }
+
+    fn icon_file(&self, id: &str) -> PathBuf {
+        self.app_dir(id).join("icon.png")
+    }
+
+    pub fn icon(&self, id: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.icon_file(id)).ok()
+    }
+
+    pub fn save_icon(&self, id: &str, png: &[u8]) -> Result<()> {
+        let file = self.icon_file(id);
+        std::fs::create_dir_all(self.app_dir(id))?;
+        std::fs::write(&file, png).with_context(|| format!("写入 {}", file.display()))
     }
 
     pub fn apps(&self) -> &[App] {
@@ -103,14 +175,20 @@ impl Store {
     fn add(&mut self, name: &str, surface: Surface) -> Result<App> {
         let app = App { id: uuid::Uuid::new_v4().to_string(), name: name.into(), surface };
         self.apps.push(app.clone());
+        self.sync_dock();
         self.save_apps()?;
         Ok(app)
+    }
+
+    fn sync_dock(&mut self) {
+        self.dock.sync(self.apps.iter().map(|app| app.id.as_str()));
     }
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
         // id 会拼进要删除的路径，只认列表里有的
         let Some(index) = self.apps.iter().position(|app| app.id == id) else { bail!("应用不存在") };
         let app = self.apps.remove(index);
+        self.sync_dock();
         self.save_apps()?;
         let dir = self.app_dir(&app.id);
         if dir.exists() {
@@ -130,7 +208,8 @@ impl Store {
     }
 
     fn save_apps(&self) -> Result<()> {
-        write_json(&self.root.join("apps.json"), &self.apps)
+        write_json(&self.root.join("apps.json"), &self.apps)?;
+        self.save_dock()
     }
 
     pub fn save_layout(&self) -> Result<()> {

@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 
 export const here = import.meta.dirname;
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,6 +59,7 @@ export async function startSite(port = 0) {
     if (url.pathname === "/login") {
       headers["set-cookie"] = ["user=demo; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax", "session=now; Path=/; HttpOnly"];
     }
+    if (url.pathname === "/icon.png") return response.writeHead(200, { "content-type": "image/png" }).end(ICON);
     if (url.pathname === "/file") {
       return response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="grimaud-test.bin"' }).end("grimaud");
     }
@@ -72,13 +74,28 @@ export async function startSite(port = 0) {
 
 const PAINTED = `requestAnimationFrame(() => requestAnimationFrame(() => fetch('/beacon?painted=' + location.pathname)));`;
 
-const PAGE = `<!doctype html><meta charset="utf-8"><title>测试页</title>
+/** 180×180 的纯色图标 */
+const ICON = (() => {
+  const chunk = (type, body) => {
+    const data = Buffer.concat([Buffer.from(type), body]);
+    const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(body.length);
+    sum.writeUInt32BE(crc32(data));
+    return Buffer.concat([length, data, sum]);
+  };
+  const head = Buffer.from([0, 0, 0, 180, 0, 0, 0, 180, 8, 2, 0, 0, 0]);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(180 * 3, Buffer.from([200, 60, 40]))]);
+  const rows = deflateSync(Buffer.concat(Array(180).fill(row)));
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", rows), chunk("IEND", Buffer.alloc(0))]);
+})();
+
+const PAGE = `<!doctype html><meta charset="utf-8"><title>测试页</title><link rel="apple-touch-icon" href="/icon.png">
 <style>body{font:16px/1.6 -apple-system,"PingFang SC";margin:0;background:#dff3e8}header{height:60px;background:#1f5c4a;color:#fff;padding:0 20px;display:flex;align-items:center;gap:12px}
 main{padding:20px}input,textarea{display:block;font:inherit;width:420px;margin:10px 0;padding:8px}</style>
 <header><button id="top" onclick="topClicks++">顶部按钮</button>网页自己的顶栏</header>
 <main><input id="text" placeholder="单行"><textarea id="area" rows="4" placeholder="多行"></textarea><div id="rich" contenteditable style="width:420px;min-height:60px;border:1px solid #888;padding:8px"></div></main>
 <script>
-var topClicks = 0, log = [];
+var topClicks = 0, log = [], firstWidth = innerWidth;
 for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'keydown'])
   addEventListener(type, (event) => log.push(type + ':' + (event.data ?? event.key)), true);
 ${PAINTED}

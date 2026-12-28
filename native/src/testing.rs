@@ -219,6 +219,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "chromium": gpui_web::chromium_version(),
         "engineError": gpui_web::engine_error(),
         "apps": shell.store().apps(),
+        "dock": shell.store().dock(),
         "selected": shell.selected().map(|app| app.name.clone()),
         "url": page.map(|page| page.url()),
         "title": page.map(|page| page.title()),
@@ -250,7 +251,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
             "models": settings.connection().map(|connection| connection.models.len()),
         })),
         "size": [f32::from(size.width), f32::from(size.height)],
-        "panelLeft": shell.panel_left(),
+        "panelLeft": shell.panel_left(window),
     })
 }
 

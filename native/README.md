@@ -4,7 +4,7 @@
 
 ## 目录
 
-- `src/`：应用。`shell` 是整个窗口，`web` 是网页面板，`chat` 是对话栏，`policy` 是网址规则，`store` 存应用列表和布局，`agent/` 是每个应用的 agent 和它的工具，`desktop`、`desktop_panel`、`capture` 是桌面软件的后台操作和实时画面，`guide` 是授权悬浮窗
+- `src/`：应用。`shell` 是整个窗口（`shell/dock` 是左边的应用栏，`dock` 是它的排列和分组），`web` 是网页面板，`chat` 是对话栏，`policy` 是网址规则，`store` 存应用列表和布局，`agent/` 是每个应用的 agent 和它的工具，`desktop`、`desktop_panel`、`capture` 是桌面软件的后台操作和实时画面，`guide` 是授权悬浮窗
 - `crates/gpui-web/`：把 Chromium 接进 GPUI。来自 [uxsoft/gpui-web](https://github.com/uxsoft/gpui-web) 246009e（Apache-2.0），我们自己维护；收进来时的原样是单独一个提交，之后的提交都是改动
 - `test/`：在 Mac 上跑的检查，用临时数据和本机的测试网页
 
@@ -19,6 +19,7 @@ cargo run --no-default-features -- --data /tmp/grimaud
 ./pack.sh
 node test/check.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/dock.mjs dist/Grimaud.app
 node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 ```
 

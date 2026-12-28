@@ -8,7 +8,10 @@ mod chat;
 mod control;
 mod desktop;
 mod desktop_panel;
+mod dock;
+mod group_name;
 mod guide;
+mod icon;
 mod ime;
 mod page_fit;
 mod policy;
@@ -143,7 +146,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         titlebar: Some(TitlebarOptions {
             title: Some("Grimaud".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(14.), px(15.))),
+            traffic_light_position: Some(point(px(8.), px(15.))),
         }),
         ..Default::default()
     };

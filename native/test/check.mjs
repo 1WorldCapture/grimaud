@@ -82,6 +82,14 @@ try {
     assert.equal(await evaluate("navigator.webdriver === true"), false);
   });
 
+  await step("应用栏用网站自己的图标", async () => {
+    const [{ id }] = (await status()).apps;
+    const icon = await until(() => readFile(join(data, "apps", id, "icon.png")), "存下图标", 8000);
+    assert.equal(icon.readUInt32BE(16), 128, "做成统一大小");
+    await sleep(300);
+    shoot("icon");
+  });
+
   const { panelLeft: left, size } = await status();
   await step("地址栏平时不显示，顶部点击直接到网页", async () => {
     await app.send(`click ${left + 60} 30`);
@@ -250,6 +258,8 @@ try {
 
   await step("正常退出再打开：应用列表、布局和登录都在", async () => {
     await evaluate(STORE);
+    const { zoom } = await status();
+    assert.ok(zoom < 0.95, "这个网站之前量过，要缩小");
     await app.quit();
     const from = site.seen.length;
     app = await openApp(bundle, { data, background: true });
@@ -257,6 +267,8 @@ try {
     const s = await status();
     assert.deepEqual(s.apps.map(({ name }) => name), ["测试", "第二个"]);
     assert.equal(s.panelLeft, left);
+    assert.equal(s.zoom, zoom);
+    assert.equal(await evaluate("firstWidth === innerWidth"), true, "一打开就是对的大小，没有再变");
     assert.match(site.seen.slice(from).find(({ path }) => path === "/login").cookies, /user=demo/);
     assert.deepEqual(await evaluate(LOAD), ["v", "v"], "localStorage 和 IndexedDB");
   });

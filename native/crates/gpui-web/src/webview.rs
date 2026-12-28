@@ -230,6 +230,20 @@ impl WebView {
         self.page.borrow().favicon.clone()
     }
 
+    /// Fetches an image (any format the page could show) the way the page
+    /// fetches its favicon, without cookies, and returns it as a PNG of its
+    /// largest size up to `max_side` pixels.
+    pub fn download_image(&self, url: &str, max_side: u32, cx: &App) -> Task<Option<Vec<u8>>> {
+        let Some(host) = self.page.borrow().host() else {
+            return Task::ready(None);
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let mut callback = browser::image_callback(tx);
+        host.download_image(Some(&url.into()), 1, max_side, 0, Some(&mut callback));
+        crate::runtime::schedule_pump(0);
+        cx.background_spawn(async move { rx.await.ok().flatten() })
+    }
+
     pub fn is_loading(&self) -> bool {
         self.page.borrow().loading
     }

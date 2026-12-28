@@ -1,15 +1,17 @@
 //! 整个窗口：左边的应用栏，中间的对话，右边的应用。
 
+mod dock;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, WindowExt as _,
+    ActiveTheme as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::Notification,
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,15 +23,15 @@ use crate::agent::{self, Agent, Stage};
 use crate::add_app::{AddApp, Submit};
 use crate::chat::{Chat, ChatEvent};
 use crate::desktop::Desktop;
+use crate::dock::Place;
 use crate::desktop_panel::DesktopPanel;
 use crate::guide::PermissionGuide;
 use crate::page_fit::Fits;
 use crate::settings::{Done, Settings};
 use crate::store::{App as AppConfig, DesktopApp, Layout, Store, Surface};
-use crate::theme::app_icon;
-use crate::web::{Command, WebPanel};
+use crate::web::{Command, IconFound, WebPanel};
 
-pub const DOCK_WIDTH: f32 = 84.;
+use self::dock::DOCK_WIDTH;
 
 actions!(
     grimaud,
@@ -54,6 +56,10 @@ pub struct Shell {
     selected: Option<String>,
     chats: HashMap<String, Entity<Chat>>,
     panels: HashMap<String, Panel>,
+    /// 网站自己的图标
+    icons: HashMap<String, Arc<Image>>,
+    /// 正在拖的应用松手后会放到哪里
+    drop: Option<Place>,
     resizing: bool,
     focus: FocusHandle,
     dialog: Option<Subscription>,
@@ -63,15 +69,18 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(store: Store, models: Rc<Models>, desktop: Desktop, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fits = Rc::new(RefCell::new(Fits::open(store.root())));
         let mut shell = Self {
             store,
             models,
             desktop,
             profile: Profile::default_profile(),
-            fits: Rc::default(),
+            fits,
             selected: None,
             chats: HashMap::new(),
             panels: HashMap::new(),
+            icons: HashMap::new(),
+            drop: None,
             resizing: false,
             focus: cx.focus_handle(),
             dialog: None,
@@ -80,8 +89,11 @@ impl Shell {
         };
         // 菜单的动作从焦点往上找，所以一开始就要有焦点
         shell.focus.focus(window, cx);
-        if let Some(app) = shell.store.apps().first().cloned() {
-            shell.select(&app.id, window, cx);
+        for id in shell.store.apps().iter().map(|app| app.id.clone()).collect::<Vec<_>>() {
+            shell.load_icon(&id);
+        }
+        if let Some(id) = shell.store.dock().first_app().map(str::to_string) {
+            shell.select(&id, window, cx);
         }
         shell
     }
@@ -139,9 +151,9 @@ impl Shell {
     }
 
     /// 应用面板的左边缘
-    pub fn panel_left(&self) -> f32 {
+    pub fn panel_left(&self, window: &Window) -> f32 {
         let layout = self.store.layout;
-        DOCK_WIDTH + if layout.chat_collapsed { 0. } else { layout.chat_width }
+        DOCK_WIDTH + if layout.chat_collapsed { 0. } else { layout.chat_width(window.viewport_size().width.into()) }
     }
 
     pub fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,9 +195,14 @@ impl Shell {
             });
             // 应用栏上要显示谁在工作、谁在等回答
             let on_change = cx.observe(&agent, |_, _, cx| cx.notify());
+            let mut subscriptions = vec![on_chat, on_agent, on_change];
+            if let Panel::Web(panel) = &panel {
+                let id = id.to_string();
+                subscriptions.push(cx.subscribe(panel, move |this, _, IconFound(png), cx| this.set_icon(&id, png, cx)));
+            }
             self.panels.insert(id.into(), panel);
             self.chats.insert(id.into(), chat);
-            self.subscriptions.insert(id.into(), vec![on_chat, on_agent, on_change]);
+            self.subscriptions.insert(id.into(), subscriptions);
         }
         self.selected = Some(id.into());
         if let Some(panel) = self.desktop().cloned() {
@@ -239,10 +256,11 @@ impl Shell {
             close(&panel, cx);
         }
         self.chats.remove(id);
+        self.icons.remove(id);
         self.subscriptions.remove(id);
         if self.selected.as_deref() == Some(id) {
             self.selected = None;
-            if let Some(next) = self.store.apps().first().map(|app| app.id.clone()) {
+            if let Some(next) = self.store.dock().first_app().map(str::to_string) {
                 self.select(&next, window, cx);
             }
         }
@@ -304,7 +322,7 @@ impl Shell {
     }
 
     fn resize(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.store.layout.chat_width = Layout::clamp(width);
+        self.store.layout.chat_width = Some(Layout::clamp(width));
         cx.notify();
     }
 
@@ -318,108 +336,6 @@ impl Shell {
         if let Some(panel) = self.web().cloned() {
             panel.update(cx, |panel, cx| panel.run(command, window, cx));
         }
-    }
-
-    fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let item = |id: ElementId, icon: Div, name: SharedString, selected: bool| {
-            v_flex()
-                .id(id)
-                .relative()
-                .w_full()
-                .items_center()
-                .gap_1()
-                .py_1p5()
-                .rounded(px(10.))
-                .cursor_pointer()
-                .when(selected, |this| {
-                    this.bg(theme.accent).child(
-                        div().absolute().left(px(-8.)).top(px(16.)).w(px(3.)).h(px(20.)).rounded_r(px(3.)).bg(theme.primary),
-                    )
-                })
-                .hover(|this| this.bg(theme.accent))
-                .child(icon)
-                .child(div().max_w_full().px_1().text_center().line_clamp(2).text_size(px(11.)).line_height(px(14.)).child(name))
-        };
-        let add_icon = app_icon("", 40.)
-            .bg(transparent_black())
-            .border_1()
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground)
-            .child(Icon::default().path("icons/plus.svg"));
-        v_flex()
-            .w(px(DOCK_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .pb_3()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(drag_area("dock-top").h(px(44.)).flex_shrink_0())
-            .child(
-                v_flex()
-                    .id("dock-apps")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .gap_1p5()
-                    .children(self.store.apps().iter().map(|app| {
-                        let id = app.id.clone();
-                        let agent = self.agent(&id, cx);
-                        let badge = match agent {
-                            Some(agent) if agent.pending().is_some() => Some(("在等你回答", theme.warning)),
-                            Some(agent) if agent.is_running() => Some(("正在工作", theme.primary)),
-                            _ => None,
-                        };
-                        item(
-                            ElementId::Name(app.id.clone().into()),
-                            app_icon(&app.name, 40.).relative().when_some(badge, |this, (tip, color)| {
-                                this.child(
-                                    div()
-                                        .id("badge")
-                                        .absolute()
-                                        .top(px(-3.))
-                                        .right(px(-3.))
-                                        .size(px(12.))
-                                        .rounded_full()
-                                        .border_2()
-                                        .border_color(theme.sidebar)
-                                        .bg(color)
-                                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)),
-                                )
-                            }),
-                            app.name.clone().into(),
-                            self.selected.as_ref() == Some(&app.id),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.select(&id, window, cx)))
-                    }))
-                    .child(
-                        item("add-app".into(), add_icon, "添加".into(), false)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .when(self.selected.is_some() && self.store.layout.chat_collapsed, |this| {
-                        this.child(
-                            Button::new("open-chat")
-                                .ghost()
-                                .icon(Icon::default().path("icons/panel-left.svg"))
-                                .tooltip("打开对话栏")
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_chat(cx))),
-                        )
-                    })
-                    .child(
-                        Button::new("settings")
-                            .ghost()
-                            .icon(Icon::default().path("icons/settings.svg"))
-                            .tooltip("模型设置")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-                    ),
-            )
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -449,7 +365,7 @@ impl Shell {
     }
 
     /// 对话栏和应用之间的分界线
-    fn divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn divider(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         div()
             .id("divider")
@@ -458,7 +374,7 @@ impl Shell {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(self.panel_left() - 4.))
+            .left(px(self.panel_left(window) - 4.))
             .w(px(8.))
             .cursor_col_resize()
             .child(
@@ -474,7 +390,7 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     if event.click_count == 2 {
-                        this.resize(Layout::DEFAULT_WIDTH, cx);
+                        this.store.layout.chat_width = None;
                         this.end_resize(cx);
                     } else {
                         this.resizing = true;
@@ -524,8 +440,9 @@ pub fn drag_area(id: &'static str) -> Stateful<Div> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let chat_width = self.store.layout.chat_width(window.viewport_size().width.into());
         let layout = self.store.layout;
         let command = |command: Command| move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.run(command, window, cx);
         macro_rules! on {
@@ -567,7 +484,7 @@ impl Render for Shell {
                     .items_start()
                     .child(self.dock(cx))
                     .when_some(self.chat().filter(|_| !layout.chat_collapsed).cloned(), |this, chat| {
-                        this.child(div().w(px(layout.chat_width)).h_full().flex_shrink_0().child(chat))
+                        this.child(div().w(px(chat_width)).h_full().flex_shrink_0().child(chat))
                     })
                     .map(|this| match self.panel().cloned() {
                         Some(panel) => this.child(div().flex_1().min_w_0().h_full().map(|this| match panel {
@@ -577,7 +494,7 @@ impl Render for Shell {
                         None => this.child(self.welcome(cx)),
                     }),
             )
-            .when(self.selected.is_some() && !layout.chat_collapsed, |this| this.child(self.divider(cx)))
+            .when(self.selected.is_some() && !layout.chat_collapsed, |this| this.child(self.divider(window, cx)))
             .when(self.resizing, |this| this.child(self.resize_cover(cx)))
     }
 }

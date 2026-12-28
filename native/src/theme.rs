@@ -1,6 +1,7 @@
 //! 配色取自图标：深绿、薄荷、奶白。跟随系统的浅色和深色。
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::{Theme, ThemeSet};
 use gpui_kit::*;
@@ -26,6 +27,18 @@ const HUES: [f32; 8] = [12., 38., 88., 152., 192., 222., 262., 322.];
 pub fn app_color(name: &str) -> Hsla {
     let hash = name.chars().fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c as u32));
     hsla(HUES[hash as usize % HUES.len()] / 360., 0.36, 0.38, 1.)
+}
+
+/// 有网站自己的图标就用它，没有才用名字的第一个字
+pub fn app_tile(name: &str, icon: Option<Arc<Image>>, side: f32) -> Div {
+    let Some(icon) = icon else { return app_icon(name, side) };
+    let corner = px(side * 0.26);
+    div()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(corner)
+        .shadow_xs()
+        .child(img(ImageSource::Image(icon)).size_full().rounded(corner))
 }
 
 pub fn app_icon(name: &str, side: f32) -> Div {

@@ -18,6 +18,7 @@ use gpui_kit::*;
 use gpui_web::{DialogKind, Disposition, FileChooser, JsDialog, Profile, WebView, WebViewEvent};
 
 use crate::agent::Rules;
+use crate::icon;
 use crate::page_fit::{Fits, MEASURE, Measured};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
 use crate::reveal::{BAR_HEIGHT, Reveal};
@@ -28,6 +29,12 @@ const NOTICE_TIME: Duration = Duration::from_secs(5);
 const FIT_AFTER_LOAD: &[u64] = &[100, 1500, 4000];
 const FIT_AFTER_MOVE: &[u64] = &[500, 2000];
 const FIT_AFTER_RESIZE: &[u64] = &[200];
+/// 第一次来的网站还不知道要多宽，量得勤一点，一溢出就缩好
+const FIT_NEW_SITE: &[u64] = &[50, 250, 450, 700, 1000, 1400, 1900, 2500, 3200, 4000, 6000];
+/// 图标定下来再取，有的网站载入时会换几次
+const ICON_AFTER: Duration = Duration::from_millis(1000);
+/// 够大就不再试别的图标
+const GOOD_ICON: u32 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -39,6 +46,11 @@ pub enum Command {
     ZoomOut,
     ZoomAuto,
 }
+
+/// 拿到了网站的图标（PNG）
+pub struct IconFound(pub Vec<u8>);
+
+impl EventEmitter<IconFound> for WebPanel {}
 
 pub struct WebPanel {
     name: String,
@@ -57,6 +69,7 @@ pub struct WebPanel {
     last_host: String,
     fits: Rc<RefCell<Fits>>,
     fit: Option<Task<()>>,
+    icon: Option<Task<()>>,
     crashes: Vec<Instant>,
     gave_up: bool,
     _subscriptions: Vec<Subscription>,
@@ -105,6 +118,7 @@ impl WebPanel {
             notice: None,
             fits,
             fit: None,
+            icon: None,
             crashes: vec![],
             gave_up: false,
             _subscriptions: vec![on_address, on_activation],
@@ -166,10 +180,15 @@ impl WebPanel {
                 self.show_address(window, cx);
                 if main {
                     self.check_host(cx);
+                    self.apply_known_fit(cx);
                     self.schedule_fit(FIT_AFTER_MOVE, cx);
                 }
             }
-            WebViewEvent::LoadingChanged if main && !view.read(cx).is_loading() => self.schedule_fit(FIT_AFTER_LOAD, cx),
+            WebViewEvent::LoadingChanged if main && !view.read(cx).is_loading() => {
+                self.schedule_fit(FIT_AFTER_LOAD, cx);
+                self.find_icon(cx);
+            }
+            WebViewEvent::FaviconChanged if main => self.find_icon(cx),
             WebViewEvent::NewWindow { popup, url, disposition, .. } => match disposition {
                 Disposition::Popup | Disposition::Window => {
                     if let Some(old) = self.popup.replace(popup.clone()) {
@@ -257,7 +276,7 @@ impl WebPanel {
             Command::ZoomOut => self.zoom_by(1. / 1.1, cx),
             Command::ZoomAuto => {
                 let host = host_of(&page.read(cx).url()).unwrap_or_default();
-                self.fits.borrow_mut().set_manual(&host, false);
+                self.fits.borrow_mut().forget(&host);
                 page.read(cx).set_zoom(1.);
                 self.schedule_fit(FIT_AFTER_RESIZE, cx);
             }
@@ -277,8 +296,9 @@ impl WebPanel {
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
         let page = self.page().read(cx);
         let Some(host) = host_of(&page.url()) else { return };
-        page.set_zoom((page.zoom() * factor).clamp(0.3, 3.));
-        self.fits.borrow_mut().set_manual(&host, true);
+        let zoom = (page.zoom() * factor).clamp(0.3, 3.);
+        page.set_zoom(zoom);
+        self.fits.borrow_mut().set_manual(&host, zoom);
     }
 
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,27 +316,73 @@ impl WebPanel {
         }
     }
 
+    // ---- 图标 ----
+
+    /// 只在应用自己的网站上取，登录页的图标不算
+    fn find_icon(&mut self, cx: &mut Context<Self>) {
+        self.icon = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ICON_AFTER).await;
+            let Ok(Some(urls)) = this.read_with(cx, |this, cx| {
+                let view = this.view.read(cx);
+                let home = host_of(&view.url()).is_some_and(|host| is_host_allowed(&host, &this.home, &[]));
+                (home && view.failure().is_none()).then(|| view.evaluate(icon::CANDIDATES, cx))
+            }) else {
+                return;
+            };
+            let urls: Vec<String> = urls.await.ok().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+            let mut best = vec![];
+            for url in urls {
+                let Ok(download) = this.read_with(cx, |this, cx| this.view.read(cx).download_image(&url, 256, cx)) else { return };
+                let Some(png) = download.await else { continue };
+                if icon::side(&png) > icon::side(&best) {
+                    best = png;
+                }
+                if icon::side(&best) >= GOOD_ICON {
+                    break;
+                }
+            }
+            let tile = cx.background_spawn(async move { icon::tile(&best) }).await;
+            if let Some(tile) = tile {
+                this.update(cx, |_, cx| cx.emit(IconFound(tile))).ok();
+            }
+        }));
+    }
+
     // ---- 宽度适配 ----
 
+    /// 知道这个网站要多宽时，不等量就直接用对的大小
+    fn apply_known_fit(&self, cx: &App) {
+        let view = self.view.read(cx);
+        let (width, host) = (f32::from(self.bounds.get().size.width), host_of(&view.url()).unwrap_or_default());
+        let zoom = self.fits.borrow().zoom(&host, width);
+        if width > 1. && (zoom - view.zoom()).abs() > 0.005 {
+            view.set_zoom(zoom);
+        }
+    }
+
     fn schedule_fit(&mut self, delays: &'static [u64], cx: &mut Context<Self>) {
+        let host = host_of(&self.view.read(cx).url()).unwrap_or_default();
+        let delays = if self.fits.borrow().knows(&host) { delays } else { FIT_NEW_SITE };
         self.fit = Some(cx.spawn(async move |this, cx| {
             let mut waited = 0;
+            let mut last = None;
             for delay in delays {
                 cx.background_executor().timer(Duration::from_millis(delay - waited)).await;
                 waited = *delay;
                 // 换了大小后排版会变，再量一次才准
                 for _ in 0..3 {
-                    if !Self::fit_once(&this, cx).await {
+                    if !Self::fit_once(&this, &mut last, cx).await {
                         break;
                     }
                     cx.background_executor().timer(Duration::from_millis(300)).await;
                 }
             }
+            this.update(cx, |this, _| this.fits.borrow_mut().checked(&host)).ok();
         }));
     }
 
     /// 返回大小有没有变
-    async fn fit_once(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> bool {
+    async fn fit_once(this: &WeakEntity<Self>, last: &mut Option<f32>, cx: &mut AsyncApp) -> bool {
         let Ok(Some((url, measured))) = this.read_with(cx, |this, cx| {
             let view = this.view.read(cx);
             (view.failure().is_none() && view.size().0 > 1.).then(|| (view.url(), view.evaluate(MEASURE, cx)))
@@ -330,6 +396,10 @@ impl WebPanel {
             let view = this.view.read(cx);
             let host = host_of(&url).unwrap_or_default();
             if host_of(&view.url()).unwrap_or_default() != host {
+                return false;
+            }
+            // 还在载入时排版没定，连着两次量到一样宽才算
+            if last.replace(measured.need) != Some(measured.need) && view.is_loading() {
                 return false;
             }
             let Some(zoom) = this.fits.borrow_mut().update(&host, view.size().0, &measured) else { return false };
@@ -598,7 +668,11 @@ impl WebPanel {
         canvas(
             move |bounds, _, cx| {
                 if cell.replace(bounds).size.width != bounds.size.width {
-                    this.update(cx, |this, cx| this.schedule_fit(FIT_AFTER_RESIZE, cx)).ok();
+                    this.update(cx, |this, cx| {
+                        this.apply_known_fit(cx);
+                        this.schedule_fit(FIT_AFTER_RESIZE, cx);
+                    })
+                    .ok();
                 }
             },
             |_, _, _, _| {},

@@ -14,7 +14,7 @@ use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ThreadId;
 
@@ -1145,6 +1145,49 @@ wrap_dev_tools_message_observer! {
             });
         }
     }
+}
+
+type ImageReply = futures::channel::oneshot::Sender<Option<Vec<u8>>>;
+
+/// Answers `reply` with the downloaded image as a PNG.
+pub(crate) fn image_callback(reply: ImageReply) -> DownloadImageCallback {
+    WebImage::new(Arc::new(Mutex::new(Some(reply))))
+}
+
+wrap_download_image_callback! {
+    struct WebImage {
+        reply: Arc<Mutex<Option<ImageReply>>>,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            let png = image.and_then(|image| largest_png(image));
+            if let Some(reply) = self.reply.lock().ok().and_then(|mut reply| reply.take()) {
+                reply.send(png).ok();
+            }
+        }
+    }
+}
+
+/// An `.ico` holds several sizes, which CEF files under scale factors.
+fn largest_png(image: &Image) -> Option<Vec<u8>> {
+    let mut largest = (0, None);
+    for scale in [1., 2., 4., 8., 16.] {
+        let (mut width, mut height) = (0, 0);
+        let png = image.as_png(scale, 1, Some(&mut width), Some(&mut height));
+        if png.is_some() && width * height > largest.0 {
+            largest = (width * height, png);
+        }
+    }
+    let png = largest.1?;
+    let mut bytes = vec![0; png.size()];
+    png.data(Some(&mut bytes), 0);
+    Some(bytes)
 }
 
 /// The `targetId` in a `Target.getTargetInfo` result.

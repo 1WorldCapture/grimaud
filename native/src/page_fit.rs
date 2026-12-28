@@ -1,8 +1,11 @@
 //! 网页比面板稍宽时，算出缩小到多少能刚好放下。
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::store::{read_json, write_json};
 
 /// 再小字就看不清了。需要缩得更小的页面本来就是要横向滚动的，不去动它
 const MIN_ZOOM: f32 = 0.7;
@@ -13,32 +16,73 @@ pub struct Measured {
     pub need: f32,
 }
 
-/// Chromium 按主机记缩放比例，所以这里也按主机记：页面需要多宽，用户有没有自己调过。
-#[derive(Default)]
+/// Chromium 按主机记缩放比例，所以这里也按主机记：页面需要多宽，用户自己调成了多大。
+/// 存在本机，下次打开直接用对的大小，不会先溢出再缩回来。
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Fits {
     needs: HashMap<String, f32>,
-    manual: HashSet<String>,
+    manual: HashMap<String, f32>,
+    /// 这次运行里仔细量过、放得下的网站
+    #[serde(skip)]
+    checked: HashSet<String>,
+    #[serde(skip)]
+    file: Option<PathBuf>,
 }
 
 impl Fits {
+    pub fn open(root: &Path) -> Self {
+        let file = root.join("page-fit.json");
+        // 坏了就重新量，不值得拦住启动
+        let fits: Self = read_json(&file).unwrap_or_default();
+        Self { file: Some(file), ..fits }
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        if let Err(error) = write_json(file, self) {
+            tracing::warn!("没能保存网页大小：{error:#}");
+        }
+    }
+
+    /// 量过这个网站，或者用户自己定过大小
+    pub fn knows(&self, host: &str) -> bool {
+        self.needs.contains_key(host) || self.manual.contains_key(host) || self.checked.contains(host)
+    }
+
+    pub fn checked(&mut self, host: &str) {
+        self.checked.insert(host.into());
+    }
+
+    /// 不用量就知道的大小；没量过的先按原样
+    pub fn zoom(&self, host: &str, panel: f32) -> f32 {
+        let fitted = || self.needs.get(host).map_or(1., |need| fit_zoom(panel, *need));
+        self.manual.get(host).copied().unwrap_or_else(fitted)
+    }
+
     /// 记下量到的宽度，返回页面该用的大小；用户自己调过的不动。
     pub fn update(&mut self, host: &str, panel: f32, measured: &Measured) -> Option<f32> {
-        if self.manual.contains(host) {
+        if self.manual.contains_key(host) {
             return None;
         }
-        if measured.need > measured.inner + 1. {
-            self.needs.insert(host.into(), measured.need);
+        if measured.need > measured.inner + 1. && self.needs.insert(host.into(), measured.need) != Some(measured.need) {
+            self.save();
         }
-        Some(self.needs.get(host).map_or(1., |need| fit_zoom(panel, *need)))
+        Some(self.zoom(host, panel))
     }
 
     /// 用户自己调了大小，之后这个网站不再自动调
-    pub fn set_manual(&mut self, host: &str, manual: bool) {
-        if manual {
-            self.manual.insert(host.into());
-        } else {
-            self.manual.remove(host);
-        }
+    pub fn set_manual(&mut self, host: &str, zoom: f32) {
+        self.manual.insert(host.into(), zoom);
+        self.save();
+    }
+
+    /// 忘掉这个网站的大小，重新量
+    pub fn forget(&mut self, host: &str) {
+        self.manual.remove(host);
+        self.needs.remove(host);
+        self.checked.remove(host);
+        self.save();
     }
 }
 
@@ -111,9 +155,22 @@ mod tests {
     fn leaves_the_size_alone_once_the_user_picked_one() {
         let mut fits = Fits::default();
         let wide = Measured { inner: 900., need: 1000. };
-        fits.set_manual("a.test", true);
+        fits.set_manual("a.test", 1.3);
         assert_eq!(fits.update("a.test", 900., &wide), None);
-        fits.set_manual("a.test", false);
+        assert_eq!(fits.zoom("a.test", 900.), 1.3);
+        fits.forget("a.test");
         assert_eq!(fits.update("a.test", 900., &wide), Some(0.9));
+    }
+
+    #[test]
+    fn remembers_sizes_after_a_restart() {
+        let root = std::env::temp_dir().join(format!("grimaud-fit-{}", uuid::Uuid::new_v4()));
+        let mut fits = Fits::open(&root);
+        fits.update("a.test", 900., &Measured { inner: 900., need: 1000. });
+        fits.set_manual("b.test", 1.21);
+        let fits = Fits::open(&root);
+        assert!(fits.knows("a.test") && !fits.knows("c.test"));
+        assert_eq!([fits.zoom("a.test", 900.), fits.zoom("b.test", 900.), fits.zoom("c.test", 900.)], [0.9, 1.21, 1.]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

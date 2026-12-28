@@ -136,6 +136,10 @@ impl WebView {
         None
     }
 
+    pub fn download_image(&self, _url: &str, _max_side: u32, _cx: &App) -> Task<Option<Vec<u8>>> {
+        Task::ready(None)
+    }
+
     pub fn is_loading(&self) -> bool {
         false
     }
