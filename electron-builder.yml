@@ -1,0 +1,14 @@
+appId: com.grimaud.app
+productName: Grimaud
+directories: { output: dist }
+files: [out/**, package.json]
+# Cua Driver 要按真实路径加载动态库，不能打进 asar
+asar: false
+npmRebuild: false
+mac:
+  target: dir
+  # 本机临时签名。重新打包后签名会变，macOS 会要求重新授权
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    NSAppleEventsUsageDescription: Grimaud 的 agent 需要在后台保存其他软件里的文稿。

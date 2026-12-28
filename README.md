@@ -15,7 +15,14 @@ npm run dev
 
 第一次使用点左下角“设置”，填 Claude API 密钥（也可以用 `ANTHROPIC_API_KEY` 环境变量）。只看网页和窗口画面不需要密钥。
 
-用桌面软件要给两项系统授权：辅助功能、屏幕录制。用 `npm run dev` 启动时，macOS 会把授权记在启动它的终端名下，授权后要重启终端里的 Grimaud。
+用桌面软件要给两项系统授权：辅助功能、屏幕录制。请先打包再用，这样权限只给 Grimaud 自己：
+
+```bash
+npm run pack
+open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
+```
+
+用 `npm run dev` 启动时，macOS 会把权限算在启动它的终端名下，范围太大。打包用的是本机临时签名，重新打包后要重新授权。
 
 ## 怎么工作
 
@@ -44,5 +51,6 @@ npm run dev
 ```bash
 npm run typecheck
 npm test                          # 单元测试
-npm run test:e2e                  # 网页和桌面软件；模型回复是假的，其余都是真的
+npm run test:e2e web              # 网页；模型回复是假的，其余都是真的
+npm run pack && node test/e2e/run.mjs desktop   # 桌面软件，只能在 Mac 上跑，会短暂打开 TextEdit 和 Finder
 ```

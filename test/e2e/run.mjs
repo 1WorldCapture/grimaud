@@ -5,7 +5,7 @@ const chosen = process.argv.slice(2);
 const shots = process.env.SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
 
-for (const name of chosen.length ? chosen : process.platform === "darwin" ? ["web", "desktop"] : ["web"]) {
+for (const name of chosen.length ? chosen : ["web"]) {
   const { run } = await import(suites[name]);
   await run(shots);
 }
