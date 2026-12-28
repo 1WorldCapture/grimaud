@@ -170,6 +170,8 @@ impl WebView {
 
     pub fn set_zoom(&self, _zoom: f32) {}
 
+    pub fn set_keep_drawing(&self, _keep: bool) {}
+
     pub fn is_closed(&self) -> bool {
         false
     }

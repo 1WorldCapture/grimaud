@@ -87,7 +87,8 @@ try {
     await until(async () => (await app.send("eval document.readyState")) === "complete", "网页打开");
     await step("在没被选中的网页里读取、点击、填写、按键和截图", async () => {
       model.play([
-        [tool("read_page")],
+        // 等一下再动手，确认切走之后照样能截图
+        [tool("wait", { seconds: 2 }), tool("read_page")],
         (body) => [tool("click", { ref: ref(body, /button "点我"/) }), tool("screenshot")],
         (body) => {
           assert.match(lastText(body), /点到了/);

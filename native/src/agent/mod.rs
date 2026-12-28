@@ -152,6 +152,8 @@ impl Agent {
         self.add(Item::User(text.clone()), cx);
         self.save();
         self.rules.set_working(true);
+        // 用户切到别的应用时网页会停止绘制，那样就截不了图
+        self.view.read(cx).set_keep_drawing(true);
         let cancel = CancellationToken::new();
         let task = cx.spawn({
             let cancel = cancel.clone();
@@ -161,6 +163,7 @@ impl Agent {
                     this.streaming.clear();
                     this.ask = None;
                     this.rules.set_working(false);
+                    this.view.read(cx).set_keep_drawing(false);
                     if cancel.is_cancelled() {
                         this.add(Item::Error("已停止".into()), cx);
                     } else if let Err(error) = result {

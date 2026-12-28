@@ -18,6 +18,7 @@ cargo run --no-default-features -- --data /tmp/grimaud
 # Mac 上打包，要先有 Apple Development 证书。第一次会下载约 500MB 的 Chromium
 ./pack.sh
 node test/check.mjs dist/Grimaud.app
+node test/agent.mjs dist/Grimaud.app
 ```
 
 调试时一定要带 `--data`，否则用的是正式数据。

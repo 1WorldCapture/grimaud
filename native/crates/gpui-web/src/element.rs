@@ -80,24 +80,16 @@ fn finish_frame(window: &Window) -> Vec<Bounds<Pixels>> {
         (frame.holes.clone(), gone)
     });
     for page in gone {
-        let host = match page.try_borrow_mut() {
-            Ok(mut page) => {
-                if let Some(presenter) = &mut page.presenter {
-                    presenter.hide();
-                }
-                page.host()
+        if let Ok(mut page) = page.try_borrow_mut() {
+            page.offscreen = true;
+            if let Some(presenter) = &mut page.presenter {
+                presenter.hide();
             }
-            Err(_) => None,
-        };
-        // Pages off screen keep running (agents use them), more slowly.
-        if let Some(host) = host {
-            host.set_windowless_frame_rate(HIDDEN_FRAME_RATE);
         }
+        browser::update_visibility(&page);
     }
     holes
 }
-
-const HIDDEN_FRAME_RATE: i32 = 10;
 
 /// Paints the window background, except where pages show through from
 /// under the window. Make it the first child of the window's root, in place
@@ -386,6 +378,10 @@ impl Element for WebViewElement {
             if rescaled {
                 host.notify_screen_info_changed();
                 browser::apply_zoom(host, zoom);
+            }
+            let back = std::mem::take(&mut self.page.borrow_mut().offscreen);
+            if back {
+                browser::update_visibility(&self.page);
             }
             // Back from off screen, or a new display.
             let rate = rate.unwrap_or(self.page.borrow().frame_rate);

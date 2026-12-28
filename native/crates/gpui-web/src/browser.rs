@@ -242,6 +242,12 @@ pub(crate) struct Page {
     )>,
     pub next_devtools_id: i32,
     pub frame_rate: i32,
+    /// Whether the last frame left the page out.
+    pub offscreen: bool,
+    /// Draw even off screen; see [`crate::WebView::set_keep_drawing`].
+    pub keep_drawing: bool,
+    /// Whether Chromium was told the page is hidden.
+    pub hidden: bool,
     /// Whether the page says it is automated (`navigator.webdriver`); see
     /// [`crate::WebView::set_automated`].
     pub automated: bool,
@@ -291,6 +297,9 @@ impl Page {
             devtools_calls: Vec::new(),
             next_devtools_id: 1000,
             frame_rate: 60,
+            offscreen: false,
+            keep_drawing: false,
+            hidden: false,
             automated: false,
             automation_acknowledged: false,
             deferred_url: None,
@@ -465,6 +474,27 @@ fn window_info(mode: Mode) -> WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
             ..info
         },
+    }
+}
+
+/// Off screen, enough for screenshots.
+const OFFSCREEN_FRAME_RATE: i32 = 10;
+
+/// Has Chromium stop drawing a page nobody sees, as it does for background
+/// tabs, or start again. The page's scripts run on either way.
+pub(crate) fn update_visibility(page: &RefCell<Page>) {
+    let (host, change, slow) = {
+        let Ok(mut page) = page.try_borrow_mut() else { return };
+        let Some(host) = page.host() else { return };
+        let hide = page.offscreen && !page.keep_drawing;
+        let change = std::mem::replace(&mut page.hidden, hide) != hide;
+        (host, change.then_some(hide), page.offscreen && !hide)
+    };
+    if let Some(hide) = change {
+        host.was_hidden(hide as i32);
+    }
+    if slow {
+        host.set_windowless_frame_rate(OFFSCREEN_FRAME_RATE);
     }
 }
 

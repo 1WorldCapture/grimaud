@@ -301,6 +301,13 @@ impl WebView {
         }
     }
 
+    /// Pages off screen stop drawing, and can't be captured. This keeps the
+    /// page drawing, slowly, while something works on it out of sight.
+    pub fn set_keep_drawing(&self, keep: bool) {
+        self.page.borrow_mut().keep_drawing = keep;
+        browser::update_visibility(&self.page);
+    }
+
     pub fn is_closed(&self) -> bool {
         self.page.borrow().closed
     }
