@@ -8,7 +8,37 @@
 - `crates/gpui-web/`：把 Chromium 接进 GPUI。来自 [uxsoft/gpui-web](https://github.com/uxsoft/gpui-web) 246009e（Apache-2.0），我们自己维护；收进来时的原样是单独一个提交，之后的提交都是改动
 - `test/`：在 Mac 上跑的检查，用临时数据和本机的测试网页
 
+## 对话
+
+主对话和每个应用各有一个独立的 Sewana 会话。后台仍由 yoagent 调用模型和工具。`src/agent/conversation.rs` 把文本分片、工具执行和应用卡片转为 AG-UI 事件，交给 `sewana-ui` 的 `ThreadModel` 和 `sewana-store` 的 `Thread`。工具卡片展示操作摘要和工具返回的文字。展开后可滚动查看结果，失败时显示错误原因。
+
+`src/chat.rs` 为每个会话创建一个 `sewana_ui::ChatView`，由组件渲染欢迎页、消息列表、流式 Markdown、工具卡片和输入框。工作台提供标题栏、应用卡片、设置入口、链接检查和 macOS 输入框辅助功能。组件通过 `ChatEvent` 发起发送、停止和授权操作。授权请求可能早于模型调用，所以单独显示在输入框上方，并按请求 ID 校验回答。
+
+磁盘仍使用 `transcript.json` 保存完成的消息，用 `session.json` 保存模型上下文。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
+
+打开旧对话时，`src/agent/tool_preview.rs` 从同一目录的 `session.json` 恢复可核对的工具返回值。用户消息必须在两边各出现一次，工具摘要和顺序一致，再按调用 ID 和工具名找返回值。缺少上下文或对应关系不明确时保留“历史”标记。打开时只在内存中恢复，随下次正常保存写入，不会重跑工具。
+
+### 跟进 Sewana 升级
+
+`sewana-core` 和 `sewana-store` 直接使用 crates.io 发布版，`sewana-ui` 通过 Cargo 路径依赖使用 [Sewana 0.2.0 源码](https://github.com/kfuangsung/sewana/tree/96c24717bea6f603a02ea61fe7616715f52a17d9/crates/sewana-ui)。三个版本均精确锁定，单独运行 `cargo update` 不会升级它们。当前 UI 只修改了 `src/chat_view.rs`，另有精简的清单和上游 MIT 许可证。
+
+1. 准备当前版本和目标版本在 crates.io 发布的两份原始 `sewana-ui` 源码，分别设置目录变量 `OLD` 和 `NEW`。从 `native/` 执行下列命令，把本地改动合入临时目录。先核对第一条命令的输出。若除 `chat_view.rs` 外还有改动，需要逐个合并。
+2. 检查合并冲突和上游新增的接口。优先使用上游已提供的功能，检查中文文案、链接处理、输入辅助功能、权限请求和工具卡片。确认后用临时目录的源码替换 `vendor/sewana-ui/src`，同步精简清单里的版本、依赖和许可证，更新本节的上游提交链接。
+3. 在 `Cargo.toml` 同步调整三个精确版本，核对 GPUI 和 `crates/gpui-web` 的版本兼容性。运行 `cargo check --no-default-features` 更新锁文件并检查差异。再按下方开发命令跑单元测试、打包和助手、主对话、输入、CEF 与视频回归。
+
+```sh
+diff -qr "$OLD/src" vendor/sewana-ui/src
+work=$(mktemp -d)
+cp -R "$NEW/src" "$work/src"
+git merge-file -p vendor/sewana-ui/src/chat_view.rs "$OLD/src/chat_view.rs" "$NEW/src/chat_view.rs" > "$work/src/chat_view.rs"
+echo "$work/src"
+```
+
 ## 开发
+
+在 `native/` 下用 rustup 运行命令，`rust-toolchain.toml` 指定 Rust 1.101.0。Sewana 0.2.0 要求 Rust 1.100 或更高版本。升级 GPUI 时同步检查应用和 `crates/gpui-web` 锁定的 `gpui-pre` 版本。
+
+如果本机镜像还没有同步 Sewana 0.2.0，可以在 `native/` 下使用 `CARGO_HOME="$HOME/Library/Caches/grimaud/cargo-home" ./pack.sh`，用仓库外的独立缓存从 crates.io 获取依赖，保留全局镜像设置。
 
 ```sh
 # 不下载 Chromium，只看界面和跑单元测试，Linux 也能用

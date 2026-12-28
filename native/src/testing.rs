@@ -117,7 +117,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                     let shell = shell.read(cx);
                     let focus = match rest {
                         "page" => shell.web().map(|panel| panel.read(cx).page().focus_handle(cx)),
-                        _ => shell.chat().map(|chat| chat.read(cx).composer().focus_handle(cx)),
+                        _ => shell.chat().map(|chat| chat.read(cx).view().focus_handle(cx)),
                     };
                     if let Some(focus) = focus {
                         focus.focus(window, cx);
@@ -145,7 +145,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 .map_err(fail);
         }
         "key" => {
-            let keystroke = Keystroke::parse(rest).map_err(fail)?;
+            let keystroke = Keystroke::parse_with_os(rest, cx.update(|cx| cx.platform_info().os)).map_err(fail)?;
             let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;
             return Ok(json!(handled));
         }
@@ -183,22 +183,30 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             window
                 .update(cx, |_, window, cx| {
                     let chat = shell.read(cx).chat().cloned().ok_or("没有打开应用")?;
-                    chat.update(cx, |chat, cx| chat.composer().update(cx, |composer, cx| composer.set_value(rest, window, cx)));
-                    chat.update(cx, |chat, cx| chat.send(window, cx));
+                    let view = chat.read(cx).view().clone();
+                    sewana_ui::ChatView::set_draft(&view, rest, window, cx);
+                    view.update(cx, |view, cx| view.submit(window, cx));
                     Ok::<_, String>(())
                 })
                 .map_err(fail)??;
         }
         "answer" | "stop" | "reset" => cx.update(|cx| {
-            let agent = shell.read(cx).chat().map(|chat| chat.read(cx).agent().clone()).ok_or("没有打开应用")?;
-            agent.update(cx, |agent, cx| {
-                match command {
-                    "answer" => agent.answer(rest == "yes", cx),
-                    "stop" => agent.stop(),
-                    _ => agent.reset(cx).map_err(fail)?,
+            let chat = shell.read(cx).chat().ok_or("没有打开应用")?.read(cx);
+            let agent = chat.agent().clone();
+            let view = chat.view().clone();
+            match command {
+                "reset" => agent.update(cx, |agent, cx| agent.reset(cx).map_err(fail)),
+                _ => {
+                    let event = if command == "stop" {
+                        sewana_ui::ChatEvent::Cancel
+                    } else {
+                        let ask = agent.read(cx).pending().ok_or("没有待确认的请求")?;
+                        sewana_ui::ChatEvent::Answer { interrupt_id: ask.id.clone(), approved: rest == "yes" }
+                    };
+                    view.update(cx, |_, cx| cx.emit(event));
+                    Ok(())
                 }
-                Ok::<_, String>(())
-            })
+            }
         })?,
         "settings" => {
             window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.open_settings(window, cx))).map_err(fail)?;
@@ -240,6 +248,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
     let agent = chat.map(|chat| chat.agent().read(cx));
     let settings = shell.settings();
     let settings = settings.as_ref().map(|settings| settings.read(cx));
+    let transcript = agent.map(|agent| agent.transcript(cx));
     let size = window.viewport_size();
     json!({
         "pid": std::process::id(),
@@ -263,12 +272,15 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "frames": shell.desktop().map(|panel| panel.read(cx).frames()),
         "permitted": shell.desktop().map(|panel| panel.read(cx).permissions().ready()),
         "desktopProblem": shell.desktop().and_then(|panel| panel.read(cx).problem().map(str::to_string)),
-        "composer": chat.map(|chat| chat.composer().read(cx).value().to_string()),
-        "messages": agent.map(|agent| agent.transcript().iter().filter_map(|item| match item {
-            Item::User(text) => Some(text.clone()),
+        "chatRows": chat.map(|chat| chat.view().read(cx).row_count()),
+        "chatRunning": chat.map(|chat| chat.view().read(cx).model().read(cx).thread.is_running()),
+        "composer": chat.map(|chat| chat.view().read(cx).composer().read(cx).value().to_string()),
+        "messages": transcript.as_ref().map(|items| items.iter().filter_map(|item| match item {
+            Item::User { text } => Some(text.clone()),
             _ => None,
         }).collect::<Vec<_>>()),
-        "transcript": agent.map(|agent| agent.transcript()),
+        "transcript": transcript,
+        "streaming": agent.and_then(|agent| agent.thread().read(cx).thread.messages.iter().rev().find(|m| m.streaming).map(|m| &m.content)),
         "running": agent.is_some_and(|agent| agent.is_running()),
         "ask": agent.and_then(|agent| agent.pending()).map(|ask| ask.title.clone()),
         "askDetail": agent.and_then(|agent| agent.pending()).map(|ask| ask.detail.clone()),

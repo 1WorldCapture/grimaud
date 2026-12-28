@@ -25,7 +25,7 @@ tracing = "0.1"
 # Pinned: the presenters rely on GPUI behavior that is not API (Wayland
 # surface alpha, the topmost DirectComposition target). Re-run the spikes in
 # examples/ before bumping.
-gpui = { package = "gpui-pre", version = "=0.3.8" }
+gpui = { package = "gpui-pre", version = "=0.3.15" }
 raw-window-handle = { version = "0.6", features = ["std"] }
 async-channel = "2"
 # One CEF (Chromium 154) on every platform. No sandbox in v1 (see README).

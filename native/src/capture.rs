@@ -24,14 +24,13 @@ mod platform {
 
     use async_channel::{Receiver, Sender};
     use block2::RcBlock;
-    use core_foundation::base::TCFType as _;
-    use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange};
     use dispatch2::{DispatchQueue, DispatchRetained};
     use objc2::rc::Retained;
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{AnyThread, DefinedClass as _, define_class, msg_send};
     use objc2_core_foundation::CFRetained;
     use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
+    use objc2_core_video::{CVPixelBuffer, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange};
     use objc2_foundation::NSError;
     use objc2_screen_capture_kit::{
         SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
@@ -41,7 +40,7 @@ mod platform {
 
     const FRAME_RATE: i32 = 30;
 
-    pub struct Frame(CVPixelBuffer);
+    pub struct Frame(CFRetained<CVPixelBuffer>);
 
     // SAFETY: CVPixelBuffer 的引用计数是线程安全的，画面送出后没人再改它的内容。
     unsafe impl Send for Frame {}
@@ -71,11 +70,8 @@ mod platform {
                 if kind == SCStreamOutputType::Screen
                     && let Some(image) = unsafe { sample.image_buffer() }
                 {
-                    let image = CFRetained::as_ptr(&image).as_ptr() as CVPixelBufferRef;
-                    // SAFETY: 两个库里都是同一个 CVImageBuffer；wrap_under_get_rule 会自己加一次引用
-                    let frame = Frame(unsafe { CVPixelBuffer::wrap_under_get_rule(image) });
                     // 界面来不及画时只留最新的一张
-                    self.ivars().updates.force_send(Update::Frame(frame)).ok();
+                    self.ivars().updates.force_send(Update::Frame(Frame(image))).ok();
                 }
             }
         }

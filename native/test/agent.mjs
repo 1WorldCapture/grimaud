@@ -2,7 +2,7 @@
 // 用法：node test/agent.mjs <Grimaud.app>。给的不是 .app 时只测不需要网页的部分。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { lastText, say, startFakeModel, tool } from "../../test/e2e/fake-model.mjs";
@@ -78,9 +78,50 @@ try {
     ]);
     const s = await talk("记住怎么提交");
     assert.deepEqual(last(s), { kind: "agent", text: "**记好了**" });
+    const actions = s.transcript.filter(({ kind }) => kind === "action");
+    assert.match(actions[0].result, /还没有记忆/);
+    assert.match(actions[1].result, /已保存/);
+    assert.match(actions[2].result, /执行失败：.*只能用记忆目录/s);
     const names = model.requests[0].tools.map((item) => item.function.name);
     assert.deepEqual(names.filter((name) => !/^(memory_|navigate|read_page|get_page_text|click|fill_field|type_text|press_key|scroll|hover|wait|screenshot)/.test(name)), []);
     assert.ok(names.includes("screenshot"));
+  });
+
+  await step("分批显示长回复，结束时只保留一条，停止后丢弃未完成的文字", async () => {
+    for (const cancel of [false, true]) {
+      const prefix = "第一段。\n\n".repeat(140);
+      const { promise, resolve } = Promise.withResolvers();
+      model.play([async function* () {
+        yield say(prefix);
+        yield say("**好");
+        await promise;
+        yield say("了**");
+      }]);
+      const { transcript, chatRows } = await status();
+      const before = transcript.length;
+      await app.send("say 分段回答");
+      try {
+        const streaming = await until(async () => {
+          const s = await status();
+          return s.streaming === prefix + "**好" && s;
+        }, "最后一个分片到达前先显示前两个分片");
+        assert.equal(streaming.transcript.length, before + 1);
+        assert.equal(streaming.chatRunning, true);
+        assert.ok(streaming.chatRows >= chatRows + 3, "ChatView 把长回复拆为多行");
+        if (cancel) {
+          await app.send("stop");
+          await idle();
+        }
+      } finally {
+        resolve();
+      }
+      const s = await idle();
+      assert.equal(s.streaming, null);
+      assert.equal(s.chatRunning, false);
+      if (cancel) assert.equal(s.chatRows, chatRows + 2, "只留下问题和一条停止提示");
+      assert.equal(s.transcript.length, before + 2);
+      assert.deepEqual(last(s), cancel ? { kind: "error", text: "已停止" } : { kind: "agent", text: prefix + "**好了**" });
+    }
   });
 
   if (withPages) {
@@ -184,10 +225,20 @@ try {
     assert.equal(last(await talk("接着来")).text, "继续");
   });
   await step("重开后接着聊；看不了图的模型没有截图工具", async () => {
+    const before = await status();
     await app.quit();
+    const path = join(data, "apps", before.apps[0].id, "transcript.json");
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    assert.deepEqual(saved, before.transcript);
+    // Simulate an older transcript with no tool previews for the first turn.
+    for (const item of saved.filter(({ kind }) => kind === "action").slice(0, 3)) delete item.result;
+    await writeFile(path, JSON.stringify(saved));
     app = await openApp(bundle, { data, background: true });
     await app.send("select 0");
-    assert.equal(last(await status()).text, "继续");
+    const restored = await status();
+    assert.equal(last(restored).text, "继续");
+    assert.deepEqual(restored.transcript, before.transcript);
+    assert.equal(restored.chatRows, before.chatRows);
     await setModel("text-only");
     model.play([
       (body) => {
@@ -203,6 +254,7 @@ try {
     await app.send("reset");
     const s = await status();
     assert.deepEqual(s.transcript, []);
+    assert.equal(s.chatRows, 0);
     const dir = join(data, "apps", s.apps[0].id);
     assert.ok(!existsSync(join(dir, "session.json")) && existsSync(join(dir, "memory/skills/submit.md")));
   });
