@@ -11,6 +11,46 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+/// 启动时调用一次。
+///
+/// GPUI 的焦点在窗口的一个子视图上，它的辅助功能信息却挂在窗口的内容视图上。系统顺着焦点问，
+/// 只会问到“选中的是整个窗口”。这里让窗口和子视图都把问题转给内容视图。
+#[cfg(target_os = "macos")]
+pub fn init() {
+    use objc2::ffi::class_addMethod;
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{msg_send, sel};
+
+    unsafe extern "C-unwind" fn ask_content(window: *mut AnyObject) -> *mut AnyObject {
+        // SAFETY: 系统在主线程上问，传来的是还活着的窗口；没有窗口时发给 nil，得到 nil
+        unsafe {
+            let content: *mut AnyObject = msg_send![window, contentView];
+            msg_send![content, accessibilityFocusedUIElement]
+        }
+    }
+    unsafe extern "C-unwind" fn from_window(this: *mut AnyObject, _: Sel) -> *mut AnyObject {
+        // SAFETY: 同上
+        unsafe { ask_content(this) }
+    }
+    unsafe extern "C-unwind" fn from_view(this: *mut AnyObject, _: Sel) -> *mut AnyObject {
+        // SAFETY: 同上
+        unsafe { ask_content(msg_send![this, window]) }
+    }
+
+    type Method = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
+    for (name, method) in [(c"GPUIWindow", from_window as Method), (c"GPUIView", from_view as Method)] {
+        let Some(class) = AnyClass::get(name) else {
+            tracing::warn!("没有 {name:?}，语音输入软件会认不出输入框");
+            continue;
+        };
+        // SAFETY: 参数和返回值都是对象，和类型说明一致；这两个类自己没有这个方法，所以只是补上
+        unsafe {
+            let method = std::mem::transmute::<Method, Imp>(method);
+            class_addMethod((class as *const AnyClass).cast_mut(), sel!(accessibilityFocusedUIElement), method, c"@@:".as_ptr());
+        }
+    }
+}
+
 macro_rules! field {
     ($name:ident, $state:ty, $element:ident, $role:expr) => {
         /// `adjust` 用来改组件的样子

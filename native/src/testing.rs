@@ -129,7 +129,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let input = if command == "mark" { ime::Input::Mark(rest.into()) } else { ime::Input::Commit(rest.into()) };
             window.update(cx, |_, window, _| ime::send(window, input)).map_err(fail)??;
         }
-        "field" => return window.update(cx, |_, window, _| ime::focused_field(window)).map_err(fail)?,
+        "field" => return ime::focused_field(),
         "key" => {
             let keystroke = Keystroke::parse(rest).map_err(fail)?;
             let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;

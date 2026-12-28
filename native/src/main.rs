@@ -116,6 +116,8 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
 
     gpui_kit::init(cx);
     theme::init(cx);
+    #[cfg(target_os = "macos")]
+    field::init();
     guide::PermissionGuide::init(&data, cx);
     gpui_web::init(
         RuntimeOptions {

@@ -249,18 +249,6 @@ try {
     await app.send("key enter");
     await until(async () => (await status()).messages.at(-1) === "你好", "回车发出", 3000);
   });
-  await step("语音输入软件认得出输入框", async () => {
-    const field = (check, what) => until(async () => { const found = await app.send("field"); return found && check(found) && found; }, what, 5000);
-    await app.send("focus composer");
-    const composer = await field(({ role }) => role === "AXTextArea", "对话的输入框");
-    assert.deepEqual([composer.value, composer.selected, composer.writable], ["", [0, 0], true]);
-    await app.send("commit 你好\u{1f44d}");
-    await field(({ value, selected }) => value === "你好\u{1f44d}" && selected[0] === 4, "内容和光标跟着变");
-    for (let i = 0; i < 3; i++) await app.send("key backspace");
-    await app.send("key cmd-l");
-    await field(({ role }) => role === "AXTextField", "地址栏");
-    await app.send("key escape");
-  });
   await step("深色外观", async () => {
     await app.send("dark");
     await sleep(300);

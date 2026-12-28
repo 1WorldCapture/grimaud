@@ -44,22 +44,17 @@ pub fn send(window: &Window, input: Input) -> Result<(), String> {
 }
 
 /// 别的软件眼里，现在选中的是什么：语音输入靠这个判断能不能放文字。
-/// 第一次问只会让 GPUI 开始准备，要等下一帧再问一次。没选中输入框时返回 null
+/// 第一次问只会让 GPUI 开始准备，要等下一帧再问一次。没选中输入框，或者窗口不在最前面时，返回 null
 #[cfg(target_os = "macos")]
-pub fn focused_field(window: &Window) -> Result<serde_json::Value, String> {
+pub fn focused_field() -> Result<serde_json::Value, String> {
     use objc2::rc::Retained;
-    use objc2::{msg_send, runtime::AnyObject, sel};
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
     use objc2_foundation::{NSRange, NSString};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return Err("不是 AppKit 窗口".into());
-    };
-    let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-    // SAFETY: 在主线程上，视图还活着；调用的都是 NSAccessibility 的标准方法
+    // SAFETY: 在主线程上，调用的都是 NSAccessibility 的标准方法
     unsafe {
-        let field: Option<Retained<AnyObject>> = msg_send![view, accessibilityFocusedUIElement];
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let field: Option<Retained<AnyObject>> = msg_send![&*app, accessibilityFocusedUIElement];
         let Some(field) = field else { return Ok(serde_json::Value::Null) };
         let role: Option<Retained<NSString>> = msg_send![&*field, accessibilityRole];
         let value: Option<Retained<AnyObject>> = msg_send![&*field, accessibilityValue];
@@ -76,7 +71,7 @@ pub fn focused_field(window: &Window) -> Result<serde_json::Value, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn focused_field(_: &Window) -> Result<serde_json::Value, String> {
+pub fn focused_field() -> Result<serde_json::Value, String> {
     Err("只在 Mac 上可用".into())
 }
 

@@ -21,6 +21,7 @@ node test/check.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
+node test/field.mjs dist/Grimaud.app     # 会短暂到前台
 node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 ```
 
