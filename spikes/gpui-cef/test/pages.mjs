@@ -1,10 +1,9 @@
 // 查网页部分的耗电和内存花在哪个进程、哪种情况。只测小样，在后台开窗口，不抢焦点。
 // 用法：node test/pages.mjs <小样.app>
-import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { alive, here, openSpike, probe, sleep, startSite, tree } from "./lib.mjs";
+import { alive, here, measure, openSpike, sleep, startSite } from "./lib.mjs";
 
 const spike = resolve(process.argv[2]);
 const APPLE = ["Apple", "https://developer.apple.com/cn/"];
@@ -26,26 +25,6 @@ const cases = [
   ["动画，旧行为", [animated], OLD],
   ["动画，全改", [animated], {}],
 ];
-
-/** 进程的用途：Chromium 写在命令行的 --type 里，没有的是主进程 */
-const kindOf = (pid) => {
-  const command = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
-  return command.match(/--utility-sub-type=(\S+)/)?.[1] ?? command.match(/--type=(\S+)/)?.[1] ?? "主进程";
-};
-
-async function measure(app, ms = 10_000) {
-  const pids = tree(app.pid);
-  const [before, start] = [probe("each", ...pids), Date.now()];
-  await sleep(ms);
-  const [after, elapsed] = [probe("each", ...pids), Date.now() - start];
-  const processes = after.map((row) => ({
-    kind: kindOf(row.pid),
-    memoryMB: Math.round(row.memoryMB),
-    cpu: Number((((row.cpuMs - (before.find(({ pid }) => pid === row.pid)?.cpuMs ?? row.cpuMs)) / elapsed) * 100).toFixed(1)),
-  }));
-  const sum = (key) => Number(processes.reduce((total, row) => total + row[key], 0).toFixed(1));
-  return { memoryMB: sum("memoryMB"), cpu: sum("cpu"), processes };
-}
 
 const results = [];
 let current;

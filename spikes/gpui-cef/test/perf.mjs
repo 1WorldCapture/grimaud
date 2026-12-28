@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { alive, here, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
+import { alive, here, openElectron, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
 
 const [spike, electron] = process.argv.slice(2).map((path) => resolve(path));
 const RUNS = Number(process.env.RUNS ?? 7);
@@ -43,26 +43,12 @@ const kinds = {
     };
   },
   Electron: async (data, apps) => {
-    const list = apps.map(([name, url], index) => ({ kind: "web", id: `app-${index}`, name, url, allowedHosts: [] }));
-    await writeFile(join(data, "apps.json"), JSON.stringify(list));
-    const port = 19_900 + Math.floor(Math.random() * 90);
-    const launched = track(probe("launch", electron, "-n", "--env", `GRIMAUD_DATA_DIR=${data}`, "-a", electron, "--args", `--remote-debugging-port=${port}`));
-    const evaluate = async (expression) => {
-      const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const socket = new WebSocket(pages.find((page) => page.url.endsWith("/index.html")).webSocketDebuggerUrl);
-      await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
-      const answer = new Promise((ok) => (socket.onmessage = ({ data }) => ok(data)));
-      socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression } }));
-      await Promise.race([answer, sleep(1000)]);
-      socket.close();
-    };
+    const app = track(await openElectron(electron, { data, apps }));
     return {
-      ...launched,
-      select: (index) => evaluate(`document.querySelectorAll('.dock-app')[${index}].click()`),
+      ...app,
       quit: async () => {
-        await evaluate("window.close()");
-        await until(() => !alive(launched.pid), "Electron 版退出", 10_000);
-        opened.delete(launched.pid);
+        await app.quit();
+        opened.delete(app.pid);
       },
     };
   },

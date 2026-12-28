@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
@@ -139,4 +140,55 @@ export async function openSpike(bundle, { data, apps, background = false, env = 
     await until(() => !alive(launched.pid), "小样退出", 10_000);
   };
   return { ...launched, send, quit, close };
+}
+
+/** 打开 Electron 版，用调试口切换应用、读网页状态 */
+export async function openElectron(bundle, { data, apps }) {
+  const list = apps.map(([name, url], index) => ({ kind: "web", id: `app-${index}`, name, url, allowedHosts: [] }));
+  await writeFile(join(data, "apps.json"), JSON.stringify(list));
+  const port = 19_900 + Math.floor(Math.random() * 90);
+  const launched = probe("launch", bundle, "-n", "--env", `GRIMAUD_DATA_DIR=${data}`, "-a", bundle, "--args", `--remote-debugging-port=${port}`);
+  const evaluate = async (matches, expression) => {
+    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const page = pages.find(({ url }) => matches(url));
+    if (!page) throw new Error(`Electron 版里没有这个页面：${pages.map(({ url }) => url)}`);
+    const socket = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
+    const answer = new Promise((ok) => (socket.onmessage = ({ data }) => ok(JSON.parse(data).result?.result?.value)));
+    socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+    const value = await Promise.race([answer, sleep(1000)]);
+    socket.close();
+    return value;
+  };
+  const shell = (url) => url.endsWith("/index.html");
+  return {
+    ...launched,
+    select: (index) => evaluate(shell, `document.querySelectorAll('.dock-app')[${index}].click()`),
+    evalPage: (url, expression) => evaluate((found) => new URL(found).host === new URL(url).host, expression),
+    quit: async () => {
+      await evaluate(shell, "window.close()");
+      await until(() => !alive(launched.pid), "Electron 版退出", 10_000);
+    },
+  };
+}
+
+/** 进程的用途：Chromium 写在命令行的 --type 里，没有的是主进程 */
+const kindOf = (pid) => {
+  const command = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  return command.match(/--utility-sub-type=(\S+)/)?.[1] ?? command.match(/--type=(\S+)/)?.[1] ?? "主进程";
+};
+
+/** 一段时间里每个进程的内存和平均 CPU（100% 是一个核） */
+export async function measure(app, ms = 10_000) {
+  const pids = tree(app.pid);
+  const [before, start] = [probe("each", ...pids), Date.now()];
+  await sleep(ms);
+  const [after, elapsed] = [probe("each", ...pids), Date.now() - start];
+  const processes = after.map((row) => ({
+    kind: kindOf(row.pid),
+    memoryMB: Math.round(row.memoryMB),
+    cpu: Number((((row.cpuMs - (before.find(({ pid }) => pid === row.pid)?.cpuMs ?? row.cpuMs)) / elapsed) * 100).toFixed(1)),
+  }));
+  const sum = (key) => Number(processes.reduce((total, row) => total + row[key], 0).toFixed(1));
+  return { memoryMB: sum("memoryMB"), cpu: sum("cpu"), processes };
 }

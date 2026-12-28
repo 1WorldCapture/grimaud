@@ -24,6 +24,7 @@ open dist/grimaud-spike.app
 node test/check.mjs dist/a/grimaud-spike.app dist/b/grimaud-spike.app   # 登录保留、地址栏、中文输入
 node test/perf.mjs dist/a/grimaud-spike.app <Grimaud.app>               # 和 Electron 版比性能，会反复弹窗口
 node test/pages.mjs dist/a/grimaud-spike.app                             # 网页的内存和 CPU 花在哪个进程，约 6 分钟，窗口在后台开
+node test/compare.mjs dist/a/grimaud-spike.app <Grimaud.app>            # 同样的网页分进程比，并确认网页真的在动，约 14 分钟
 ```
 
 测试只访问本机测试网页，性能测试另外打开三个公开网页，都不碰 Google。自动测试通过控制口操作（`--control 端口`，只听本机，平时不开）。
