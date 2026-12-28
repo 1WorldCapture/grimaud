@@ -61,8 +61,14 @@ export async function openBundle(env) {
   const ui = await until(() => browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().endsWith("/index.html")), "Grimaud 窗口");
   ui.setDefaultTimeout(15_000);
   await ui.locator(".shell").waitFor();
-  // 关掉唯一的窗口，应用就会退出
-  return { ui, close: () => ui.evaluate(() => window.close()).catch(() => {}) };
+  // 关掉唯一的窗口，应用就会退出。等它真的退出，免得它又往数据目录里写东西
+  const close = async () => {
+    const gone = new Promise((resolve) => browser.once("disconnected", resolve));
+    await ui.evaluate(() => window.close()).catch(() => {});
+    await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  };
+  return { ui, close };
 }
 
 /** 在内嵌网页里执行一段代码 */

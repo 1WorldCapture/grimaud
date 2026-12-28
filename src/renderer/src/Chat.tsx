@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { AgentState, AppConfig, PermissionAsk, TranscriptItem } from "../../shared/types";
 
 const api = window.grimaud;
@@ -13,6 +15,25 @@ function group(items: TranscriptItem[]) {
     else groups.push({ kind: "actions", steps: [item.text] });
   }
   return groups;
+}
+
+/** 回复是 Markdown。不显示图片，链接在系统浏览器里打开 */
+function Reply({ text }: { text: string }) {
+  return (
+    <Markdown
+      remarkPlugins={[remarkGfm]}
+      disallowedElements={["img"]}
+      components={{
+        a: ({ href, children }) => (
+          <a href={href} title={href} target="_blank" rel="noreferrer">
+            {children}
+          </a>
+        ),
+      }}
+    >
+      {text}
+    </Markdown>
+  );
 }
 
 export function Chat({ app, state, asks, onRemove }: { app: AppConfig; state: AgentState; asks: PermissionAsk[]; onRemove: () => void }) {
@@ -62,7 +83,7 @@ export function Chat({ app, state, asks, onRemove }: { app: AppConfig; state: Ag
             </details>
           ) : (
             <div key={index} className={`message ${item.kind}`}>
-              {item.text}
+              {item.kind === "agent" ? <Reply text={item.text} /> : item.text}
             </div>
           ),
         )}

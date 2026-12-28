@@ -47,6 +47,15 @@ input:not([type="checkbox"]), textarea, select { width: 100%; border: 1px solid 
 .chat header h2 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message.agent { white-space: normal; }
+.message.agent > * { margin: 0; }
+.message.agent > * + * { margin-top: 8px; }
+.message.agent :is(h1, h2, h3, h4) { font-size: 1em; }
+.message.agent :is(ul, ol) { padding-left: 20px; }
+.message.agent :not(pre) > code { background: var(--raised); border-radius: 4px; padding: 1px 4px; }
+.message.agent pre { background: var(--raised); border-radius: 7px; padding: 8px 10px; overflow-x: auto; }
+.message.agent table { display: block; overflow-x: auto; border-collapse: collapse; }
+.message.agent :is(th, td) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
 .message.user { align-self: flex-end; max-width: 88%; background: var(--raised); border-radius: 12px; padding: 8px 12px; }
 .message.error, .error-text { color: var(--alert); }
 .hint, .working { color: var(--muted); }

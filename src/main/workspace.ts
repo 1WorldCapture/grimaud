@@ -88,7 +88,14 @@ export class Workspace {
     const permissions = await this.desktop.permissions(false);
     if (!permissions.accessibility || !permissions.screenRecording) throw new Error("请先在右侧面板完成系统授权");
     const window = this.windowSession(app);
-    await window.refresh({ launch: true });
+    await window.begin((target) =>
+      this.asks.request(
+        app.id,
+        `允许 agent 查看「${app.name}」的另一个窗口吗？`,
+        `窗口是「${target.title || "没有标题"}」。允许后，它的内容会发给你设置的模型服务，agent 也能操作它。`,
+        signal,
+      ),
+    );
 
     const approve = async () => {
       if (this.approvedDesktop.has(app.id)) return true;

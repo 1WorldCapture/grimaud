@@ -35,11 +35,19 @@ export async function run(shots) {
   const ask = async (name, text) => {
     const started = Date.now();
     await send(ui, text);
-    // 桌面应用第一次操作前要用户允许；这里只操作测试文稿，替用户点
-    const allow = ui.getByRole("button", { name: "允许", exact: true });
+    // 只替用户同意操作测试文稿；模型想看别的窗口时不同意，那可能是用户自己的文稿
+    const card = (title) => ui.locator(".ask", { hasText: title });
+    const allow = card("允许 agent 操作").getByRole("button", { name: "允许", exact: true });
+    const peek = card("另一个窗口");
+    const refuse = setInterval(async () => {
+      if (!(await peek.count().catch(() => 0))) return;
+      console.log("模型想看别的窗口，已拒绝：", await peek.first().innerText().catch(() => ""));
+      await peek.first().getByRole("button", { name: "不允许" }).click().catch(() => {});
+    }, 300);
     const done = ui.locator(".message.agent, .message.error").last().waitFor({ timeout: 180_000 }).then(() => idle(ui, 180_000));
     const approve = allow.waitFor({ timeout: 180_000 }).then(() => allow.click()).catch(() => {});
-    await Promise.race([done, approve.then(() => done)]);
+    await Promise.race([done, approve.then(() => done)]).finally(() => clearInterval(refuse));
+    await ui.evaluate(() => document.querySelectorAll("details.actions").forEach((item) => (item.open = true)));
     console.log(`—— ${name}，用了 ${Math.round((Date.now() - started) / 1000)} 秒\n${await ui.locator(".messages").innerText()}`);
     if (shots) await ui.screenshot({ path: `${shots}/real-${name}.png` });
     assert.equal(await ui.locator(".message.error").count(), 0, "模型没有报错");

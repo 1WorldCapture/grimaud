@@ -143,12 +143,17 @@ type Point = { x: number; y: number };
 /**
  * 一个桌面应用当前正在看、正在操作的窗口。画面和操作都跟着它走。
  * 它可能中途换掉：用户在面板里换了，或者原来的关了。这时要重新读取才能继续操作，免得改错文稿。
+ *
+ * 读到的内容会发给模型服务，所以 agent 只能读用户在面板里看着的窗口，别的窗口要用户逐个同意。
  */
 export class WindowSession {
   view: DesktopView = { current: null, windows: [] };
   private image = { width: 0, height: 0 };
   /** 最近一次读取或截图的窗口，操作只会发给它 */
   private readId: string | null = null;
+  /** agent 可以读取和操作的窗口 */
+  private readonly permitted = new Set<string>();
+  private confirm: (window: DesktopWindow) => Promise<boolean> = async () => false;
 
   constructor(
     private readonly desktop: Pick<Desktop, "windows" | "launch" | "call" | "act">,
@@ -177,7 +182,35 @@ export class WindowSession {
     if (changed) this.onView(view);
   }
 
-  async switchTo(windowId: string): Promise<DesktopView> {
+  /** 开始一次任务。此刻面板里显示的窗口就是用户要处理的那个。 */
+  async begin(confirm: (window: DesktopWindow) => Promise<boolean>): Promise<void> {
+    this.confirm = confirm;
+    const { current } = await this.refresh({ launch: true });
+    if (current) this.permitted.add(current.windowId);
+  }
+
+  private async permit(window: DesktopWindow): Promise<void> {
+    if (this.permitted.has(window.windowId)) return;
+    if (!(await this.confirm(window))) throw new ToolError(`用户没有允许查看窗口「${window.title || "没有标题"}」，请不要重试`);
+    this.permitted.add(window.windowId);
+  }
+
+  /** 用户在面板里选了窗口 */
+  async choose(windowId: string): Promise<DesktopView> {
+    const view = await this.switchTo(windowId);
+    this.permitted.add(windowId);
+    return view;
+  }
+
+  /** agent 想换窗口，先问用户 */
+  async requestSwitch(windowId: string): Promise<void> {
+    const window = (await this.desktop.windows(this.app)).find((item) => item.windowId === windowId);
+    if (!window) throw new ToolError("这个窗口不存在，请重新列出窗口");
+    await this.permit(window);
+    await this.switchTo(windowId);
+  }
+
+  private async switchTo(windowId: string): Promise<DesktopView> {
     const windows = await this.desktop.windows(this.app);
     if (!windows.some((item) => item.windowId === windowId)) throw new ToolError("这个窗口不存在，请重新列出窗口");
     this.show(windows, windowId);
@@ -187,6 +220,7 @@ export class WindowSession {
   private async target() {
     const { current } = await this.refresh({ launch: true });
     if (!current) throw new ToolError(`${this.app.name} 没有打开的窗口`);
+    await this.permit(current);
     return { pid: current.pid, window_id: Number(current.windowId), session: this.session };
   }
 
@@ -214,7 +248,7 @@ export class WindowSession {
   private describe(windowId: number): string {
     const { windows } = this.view;
     const title = windows.find((window) => window.windowId === String(windowId))?.title;
-    return windows.length > 1 ? `这个应用开着 ${windows.length} 个窗口，当前是「${title || "没有标题"}」。要操作别的窗口，先用 list_windows 和 switch_window。\n` : "";
+    return windows.length > 1 ? `这个应用开着 ${windows.length} 个窗口，当前是「${title || "没有标题"}」。别的窗口可能是用户的私人内容，没有必要就不要看。\n` : "";
   }
 
   /** agent 的坐标是截图里的像素，和 Cua Driver 用的一样，只检查有没有越界。 */
@@ -377,10 +411,10 @@ export function windowTools(window: WindowSession, approve: () => Promise<boolea
     }),
     defineTool({
       name: "switch_window",
-      description: "换成操作这个应用的另一个窗口。",
+      description: "换成这个应用的另一个窗口，会先问用户同不同意。只在任务确实需要那个窗口时用，不要为了找东西逐个查看。",
       input: z.object({ window_id: z.string() }),
       run: async ({ window_id }) => {
-        await window.switchTo(window_id);
+        await window.requestSwitch(window_id);
         return "已切换，请重新读取窗口";
       },
     }),
