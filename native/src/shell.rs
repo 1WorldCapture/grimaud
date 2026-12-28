@@ -3,7 +3,7 @@
 mod dock;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -59,6 +59,10 @@ pub struct Shell {
     panels: HashMap<String, Panel>,
     /// 网站自己的图标
     icons: HashMap<String, Arc<Image>>,
+    /// 正在后台取图标
+    fetching: Option<Task<()>>,
+    /// 已经在后台取过图标的应用
+    fetched: HashSet<String>,
     /// 正在拖的应用松手后会放到哪里
     drop: Option<Place>,
     resizing: bool,
@@ -93,6 +97,8 @@ impl Shell {
             chats: HashMap::new(),
             panels: HashMap::new(),
             icons: HashMap::new(),
+            fetching: None,
+            fetched: HashSet::new(),
             drop: None,
             resizing: false,
             focus: cx.focus_handle(),
@@ -103,6 +109,7 @@ impl Shell {
         for id in shell.store.apps().iter().map(|app| app.id.clone()).collect::<Vec<_>>() {
             shell.load_icon(&id);
         }
+        shell.fetch_icons(cx);
         // 菜单的动作从焦点往上找，所以一开始就要有焦点
         shell.go_home(window, cx);
         shell
@@ -251,7 +258,9 @@ impl Shell {
     /// 只放进应用栏，不切过去：用户还在主对话里，可能要接着加别的
     pub fn add_web(&mut self, url: &str, name: &str, cx: &mut Context<Self>) -> anyhow::Result<AppConfig> {
         cx.notify();
-        self.store.add_web(url, name)
+        let app = self.store.add_web(url, name)?;
+        self.fetch_icons(cx);
+        Ok(app)
     }
 
     pub fn add_desktop(&mut self, name: &str, target: DesktopApp, cx: &mut Context<Self>) -> anyhow::Result<AppConfig> {

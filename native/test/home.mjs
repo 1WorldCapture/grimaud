@@ -1,21 +1,24 @@
 // 主对话：一打开就在，用一句话添加网页和 Mac 软件。模型是本机假的。不需要网页，Linux 上也能跑大部分。
 // 用法：node test/home.mjs <Grimaud.app 或编译出的程序>
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { lastText, say, startFakeModel, tool } from "../../test/e2e/fake-model.mjs";
-import { openApp, sleep, until } from "./lib.mjs";
+import { openApp, sleep, startSite, until } from "./lib.mjs";
 
 const bundle = resolve(process.argv[2]);
 const onMac = process.platform === "darwin";
 const model = await startFakeModel();
 const data = await mkdtemp(join(tmpdir(), "grimaud-home-"));
+const site = await startSite();
 let app = await openApp(bundle, { data, background: true });
 const status = () => app.send("status");
 const idle = () => until(async () => { const s = await status(); return !s.running && s; }, "agent 做完", 40_000);
 const talk = async (text) => { await app.send(`say ${text}`); const s = await idle(); model.check(); return s; };
 const last = (s) => s.transcript.at(-1);
+const iconFile = (id) => join(data, "apps", id, "icon.png");
+const iconOf = async (id) => (await readFile(iconFile(id))).readUInt32BE(16) === 128;
 const cards = (s) => s.transcript.filter(({ kind }) => kind === "app").map(({ text }) => text);
 
 try {
@@ -81,12 +84,29 @@ try {
     assert.deepEqual([s.apps[1].kind, s.apps[1].bundleId], ["desktop", "com.apple.TextEdit"]);
     assert.equal(cards(s).at(-1), s.apps[1].id);
     console.log("✓ 找到 Mac 软件，用户确认后才添加");
+
+    // 没点开过，图标也要有。第二个会跳到别的网站去登录，要用它自己网站的图标
+    model.play([
+      [tool("add_web_app", { url: `${site.base}/home`, name: "有图标" }), tool("add_web_app", { url: `${site.base}/away`, name: "要登录" })],
+      [say("加好了。")],
+    ]);
+    s = await talk("加两个网页");
+    assert.equal(s.selected, null);
+    for (const { id, name } of s.apps.slice(-2)) await until(() => iconOf(id), `${name}的图标`, 30_000);
+    model.play([
+      [tool("list_apps")],
+      (body) => { assert.match(lastText(body), /GitHub \| 网页 \| \S+ \| 还没取到图标\n[^]*有图标 \| 网页 \| \S+\n要登录 \| 网页 \| \S+$/); return [say("好。")]; },
+    ]);
+    await talk("看看图标");
+    console.log("✓ 添加网页后自动取到图标，不用先打开");
   }
 
   await app.quit();
+  if (onMac) await rm(iconFile(s.apps.at(-1).id));
   app = await openApp(bundle, { data, background: true });
   s = await status();
   assert.deepEqual([s.selected, last(s).kind, cards(s)[0]], [null, "agent", s.apps[0].id]);
+  if (onMac) await until(() => iconOf(s.apps.at(-1).id), "补上以前没取到的图标", 30_000);
   await app.send("select 0");
   assert.deepEqual((await status()).transcript, [], "应用的对话是分开的");
   await app.send("remove");
@@ -98,5 +118,6 @@ try {
 } finally {
   await app.quit().catch((error) => console.log(error.message));
   model.close();
+  site.close();
   await rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {});
 }

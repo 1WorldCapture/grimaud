@@ -59,7 +59,8 @@ export async function startSite(port = 0) {
     if (url.pathname === "/login") {
       headers["set-cookie"] = ["user=demo; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax", "session=now; Path=/; HttpOnly"];
     }
-    if (url.pathname === "/icon.png") return response.writeHead(200, { "content-type": "image/png" }).end(ICON);
+    if (url.pathname === "/away") return response.writeHead(302, { location: `http://localhost:${server.address().port}/home` }).end();
+    if (["/icon.png", "/favicon.ico"].includes(url.pathname)) return response.writeHead(200, { "content-type": "image/png" }).end(ICON);
     if (url.pathname === "/file") {
       return response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="grimaud-test.bin"' }).end("grimaud");
     }

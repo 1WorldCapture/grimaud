@@ -1,13 +1,29 @@
-//! 把网站的图标做成应用栏里大小一致的方块。
+//! 取网站的图标，做成应用栏里大小一致的方块。
 
 use std::io::Cursor;
+use std::time::Duration;
 
+use futures::future::{Either, select};
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Task, WeakEntity};
+use gpui_web::{Profile, WebView, WebViewEvent};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops};
 
+use crate::policy::{host_of, is_host_allowed, parse_web_url};
+
 const SIDE: u32 = 128;
+/// 够大就不再试别的图标
+const GOOD: u32 = 96;
+/// 隔一会儿看一次页面好了没有
+const TICK: Duration = Duration::from_millis(1500);
+const TRIES: usize = 12;
+/// 有的网站一直在加载，过了这么多次就不等了
+const LOADING_TRIES: usize = 5;
+/// 跳到别的网站要稳定这么多次，才当作真的要登录
+const AWAY_TRIES: usize = 3;
+const DEADLINE: Duration = Duration::from_secs(45);
 
 /// 在页面里运行，返回图标地址，大的在前
-pub const CANDIDATES: &str = r#"(() => {
+const CANDIDATES: &str = r#"(() => {
   const found = [];
   for (const link of document.querySelectorAll("link[rel][href]")) {
     const kinds = link.rel.toLowerCase().split(/\s+/);
@@ -22,8 +38,80 @@ pub const CANDIDATES: &str = r#"(() => {
   return urls.filter((url) => /^(https?:|data:image\/)/.test(url)).slice(0, 5);
 })()"#;
 
+/// 在后台打开网站，取到图标就关掉，用户看不到。登录状态和应用共用。
+/// Chromium 按网站记缩放，`zoom` 要和已经打开的同网站页面一致，免得把它也改了
+pub fn fetch(profile: &Profile, home: String, zoom: f32, cx: &mut App) -> Task<Option<Vec<u8>>> {
+    let view = cx.new(|cx| WebView::new(profile, &home, cx));
+    view.read(cx).set_navigation_guard(|url| parse_web_url(url).is_some());
+    view.read(cx).set_zoom(zoom);
+    // 没有人看着，弹窗和对话框都关掉，不然页面会停在那里
+    let on_event = cx.subscribe(&view, |view, event, cx| match event {
+        WebViewEvent::NewWindow { popup, .. } => popup.read(cx).close(),
+        WebViewEvent::JsDialog(_) => cx.defer(move |cx| view.update(cx, |view, _| view.answer_dialog(false, None))),
+        _ => {}
+    });
+    cx.spawn(async move |cx| {
+        let _on_event = on_event;
+        let deadline = cx.background_executor().timer(DEADLINE);
+        let found = watch(&view, &home, cx);
+        futures::pin_mut!(found);
+        match select(found, deadline).await {
+            Either::Left((found, _)) => found,
+            Either::Right(_) => None,
+        }
+    })
+}
+
+async fn watch(view: &Entity<WebView>, home: &str, cx: &AsyncApp) -> Option<Vec<u8>> {
+    let mut away = 0;
+    for tries in 1..=TRIES {
+        cx.background_executor().timer(TICK).await;
+        let (url, loading, failed) =
+            view.read_with(cx, |view, _| (view.url(), view.is_loading(), view.error().is_some() || view.failure().is_some()));
+        if failed {
+            return None;
+        }
+        if loading && tries < LOADING_TRIES {
+            continue;
+        }
+        if host_of(&url).is_some_and(|host| is_host_allowed(&host, home, &[])) {
+            if let Some(tile) = find(&view.downgrade(), cx).await {
+                return Some(tile);
+            }
+            continue;
+        }
+        // 要先登录的网站会跳到登录页。那里的图标不是它的，改取它自己网站上的
+        away += 1;
+        if away == AWAY_TRIES {
+            let own = parse_web_url(home)?.join("/favicon.ico").ok()?;
+            return best(&view.downgrade(), vec![own.into()], cx).await;
+        }
+    }
+    None
+}
+
+/// 从打开着的页面里取图标
+pub async fn find(view: &WeakEntity<WebView>, cx: &AsyncApp) -> Option<Vec<u8>> {
+    let urls = view.read_with(cx, |view, cx| view.evaluate(CANDIDATES, cx)).ok()?.await.ok()?;
+    best(view, serde_json::from_value(urls).ok()?, cx).await
+}
+
+async fn best(view: &WeakEntity<WebView>, urls: Vec<String>, cx: &AsyncApp) -> Option<Vec<u8>> {
+    let mut best = vec![];
+    for url in urls {
+        let Some(png) = view.read_with(cx, |view, cx| view.download_image(&url, 256, cx)).ok()?.await else { continue };
+        if side(&png) > side(&best) {
+            best = png;
+        }
+        if side(&best) >= GOOD {
+            break;
+        }
+    }
+    cx.background_spawn(async move { tile(&best) }).await
+}
+
 /// 图标自带底色就铺满；四角透明的放在白底中间，深色外观下也看得清
-pub fn tile(png: &[u8]) -> Option<Vec<u8>> {
+fn tile(png: &[u8]) -> Option<Vec<u8>> {
     let icon = image::load_from_memory_with_format(png, ImageFormat::Png).ok()?.to_rgba8();
     let (width, height) = icon.dimensions();
     if width.min(height) < 8 {
@@ -44,7 +132,7 @@ pub fn tile(png: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// PNG 的边长，不解码
-pub fn side(png: &[u8]) -> u32 {
+fn side(png: &[u8]) -> u32 {
     let size = image::ImageReader::with_format(Cursor::new(png), ImageFormat::Png).into_dimensions();
     size.map_or(0, |(width, height)| width.min(height))
 }

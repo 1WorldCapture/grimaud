@@ -1,6 +1,7 @@
 //! 左边的应用栏：切换应用，拖动换位置，拖到一起成组。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, WindowExt as _,
@@ -12,14 +13,18 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{HOME, Shell, drag_area, form_dialog};
+use super::{HOME, Panel, Shell, drag_area, form_dialog};
 use crate::dock::{Group, Item, Place};
 use crate::group_name::{GroupName, Named};
+use crate::icon;
+use crate::policy::host_of;
+use crate::store::Surface;
 use crate::theme::app_tile;
 
 /// 刚好放下左上角的三个窗口按钮
 pub const DOCK_WIDTH: f32 = 72.;
 const ICON: f32 = 40.;
+const FETCH_AFTER: Duration = Duration::from_millis(300);
 
 /// 应用或收起的组在应用栏里的样子
 #[derive(Clone)]
@@ -99,6 +104,60 @@ impl Shell {
         }
         self.icons.insert(id.into(), icon);
         cx.notify();
+    }
+
+    /// 给还没有图标的网页应用取图标，一次取一个。取不到的这次不再试，下次打开 Grimaud 再试
+    pub(super) fn fetch_icons(&mut self, cx: &mut Context<Self>) {
+        if self.fetching.is_some() {
+            return;
+        }
+        self.fetching = Some(cx.spawn(async move |this, cx| {
+            loop {
+                // 刚添加就打开的，由它自己的页面去取
+                cx.background_executor().timer(FETCH_AFTER).await;
+                let next = this.update(cx, |this, cx| {
+                    let next = this.fetch_next_icon(cx);
+                    if next.is_none() {
+                        this.fetching = None;
+                    }
+                    next
+                });
+                let Ok(Some((id, icon))) = next else { return };
+                let icon = icon.await;
+                let set = |this: &mut Self, cx: &mut Context<Self>| {
+                    if let Some(png) = icon
+                        && !this.icons.contains_key(&id)
+                        && this.store.get(&id).is_some()
+                    {
+                        this.set_icon(&id, &png, cx);
+                    }
+                };
+                if this.update(cx, set).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn fetch_next_icon(&mut self, cx: &mut Context<Self>) -> Option<(String, Task<Option<Vec<u8>>>)> {
+        // 刚添加的先取
+        let (id, home) = self.store.apps().iter().rev().find_map(|app| match &app.surface {
+            Surface::Web { url, .. } => {
+                let known = self.icons.contains_key(&app.id) || self.panels.contains_key(&app.id) || self.fetched.contains(&app.id);
+                (!known).then(|| (app.id.clone(), url.clone()))
+            }
+            Surface::Desktop(_) => None,
+        })?;
+        self.fetched.insert(id.clone());
+        let host = host_of(&home);
+        let zoom = self.panels.values().find_map(|panel| match panel {
+            Panel::Web(panel) => {
+                let view = panel.read(cx).view().read(cx);
+                (host_of(&view.url()) == host).then(|| view.zoom())
+            }
+            Panel::Desktop(_) => None,
+        });
+        Some((id, icon::fetch(&self.profile, home, zoom.unwrap_or(1.), cx)))
     }
 
     fn drop_here(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

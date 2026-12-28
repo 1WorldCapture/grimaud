@@ -47,7 +47,7 @@ pub async fn run(
 ) -> Result<String, String> {
     let closed = |_| CLOSED.to_string();
     match name {
-        "list_apps" => shell.read_with(cx, |shell, _| list(shell.store().apps())).map_err(closed),
+        "list_apps" => shell.read_with(cx, |shell, _| list(shell.store().apps(), |id| shell.icon(id).is_some())).map_err(closed),
         "add_web_app" => {
             let (url, name) = (text_arg(args, "url")?, text_arg(args, "name")?);
             let added = shell.update(cx, |shell, cx| shell.add_web(url, name, cx)).map_err(closed)?;
@@ -94,12 +94,14 @@ fn id_of(app: &InstalledApp) -> Option<&str> {
     app.target.bundle_id.as_deref().or(app.target.launch_path.as_deref())
 }
 
-fn list(apps: &[AppConfig]) -> String {
+fn list(apps: &[AppConfig], has_icon: impl Fn(&str) -> bool) -> String {
     if apps.is_empty() {
         return "（还没有应用）".into();
     }
     let line = |app: &AppConfig| match &app.surface {
-        Surface::Web { url, .. } => format!("{} | 网页 | {url}", app.name),
+        Surface::Web { url, .. } => {
+            format!("{} | 网页 | {url}{}", app.name, if has_icon(&app.id) { "" } else { " | 还没取到图标" })
+        }
         Surface::Desktop(target) => {
             let id = target.bundle_id.as_deref().or(target.launch_path.as_deref()).unwrap_or_default();
             format!("{} | Mac 软件 | {id}", app.name)

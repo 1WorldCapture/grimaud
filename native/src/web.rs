@@ -34,8 +34,6 @@ const FIT_AFTER_RESIZE: &[u64] = &[200];
 const FIT_NEW_SITE: &[u64] = &[50, 250, 450, 700, 1000, 1400, 1900, 2500, 3200, 4000, 6000];
 /// 图标定下来再取，有的网站载入时会换几次
 const ICON_AFTER: Duration = Duration::from_millis(1000);
-/// 够大就不再试别的图标
-const GOOD_ICON: u32 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -323,27 +321,14 @@ impl WebPanel {
     fn find_icon(&mut self, cx: &mut Context<Self>) {
         self.icon = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ICON_AFTER).await;
-            let Ok(Some(urls)) = this.read_with(cx, |this, cx| {
+            let Ok(Some(view)) = this.read_with(cx, |this, cx| {
                 let view = this.view.read(cx);
                 let home = host_of(&view.url()).is_some_and(|host| is_host_allowed(&host, &this.home, &[]));
-                (home && view.failure().is_none()).then(|| view.evaluate(icon::CANDIDATES, cx))
+                (home && view.failure().is_none()).then(|| this.view.downgrade())
             }) else {
                 return;
             };
-            let urls: Vec<String> = urls.await.ok().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
-            let mut best = vec![];
-            for url in urls {
-                let Ok(download) = this.read_with(cx, |this, cx| this.view.read(cx).download_image(&url, 256, cx)) else { return };
-                let Some(png) = download.await else { continue };
-                if icon::side(&png) > icon::side(&best) {
-                    best = png;
-                }
-                if icon::side(&best) >= GOOD_ICON {
-                    break;
-                }
-            }
-            let tile = cx.background_spawn(async move { icon::tile(&best) }).await;
-            if let Some(tile) = tile {
+            if let Some(tile) = icon::find(&view, cx).await {
                 this.update(cx, |_, cx| cx.emit(IconFound(tile))).ok();
             }
         }));
