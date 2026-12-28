@@ -45,9 +45,9 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 ## 已知限制
 
 - Google 登录还没有用真实账号验证过。
-- 桌面软件的窗口画面和系统授权已在 Mac 上验证，后台操作还没有。
+- 桌面软件只在 Mac 上用 TextEdit 验证过：窗口画面、后台写入、用菜单存盘、不抢焦点。按坐标点击有没有点中还没确认，别的软件没试过。
+- 第一次在后台存盘时，macOS 会问要不要允许 Grimaud 控制那个软件。
 - 模型部分只用假的模型服务测过，还没有接真实服务。
-- 授权悬浮窗的拖拽还没有在 Mac 上验证。
 - 每个网页应用只有一个标签页。登录弹窗能用，但 agent 看不到弹窗里的内容。
 - agent 读不到跨域 iframe 的结构，只能看截图按坐标点。
 - 窗口最小化后没有画面。
@@ -60,4 +60,5 @@ npm run typecheck
 npm test                          # 单元测试
 npm run test:e2e web              # 网页；模型回复是假的，其余都是真的
 npm run pack:dev && node test/e2e/run.mjs desktop   # 桌面软件，只能在 Mac 上跑，会短暂打开 TextEdit 和 Finder
+node test/e2e/run.mjs real        # 用你在 Grimaud 里填好的真实模型，会花一点额度
 ```

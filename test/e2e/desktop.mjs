@@ -13,13 +13,13 @@ const TEXT_EDIT = "com.apple.TextEdit";
 /** 当前在最前面的应用。用 bundle id，不受系统语言影响 */
 const front = () => /"([\w.-]+)"\s*$/.exec(sh("lsappinfo", "info", "-only", "bundleid", sh("lsappinfo", "front")))?.[1];
 
-/** TextEdit 的“存储”菜单跟着系统语言变 */
-function saveMenu() {
+/** TextEdit 的保存菜单跟着系统语言变，简体中文各版本 macOS 叫法不同，都试一遍 */
+function saveMenus() {
   const language = /"?([a-zA-Z-]+)"?/.exec(sh("defaults", "read", "-g", "AppleLanguages").replace(/^\(\s*/, ""))?.[1] ?? "en";
-  if (language.startsWith("zh-Hans")) return ["文件", "存储"];
-  if (language.startsWith("zh")) return ["檔案", "儲存"];
+  if (language.startsWith("zh-Hans")) return [["文件", "保存"], ["文件", "存储"]];
+  if (language.startsWith("zh")) return [["檔案", "儲存"]];
   assert.ok(language.startsWith("en"), `测试还不认识系统语言 ${language} 的菜单`);
-  return ["File", "Save"];
+  return [["File", "Save"]];
 }
 
 const token = (body, pattern) => {
@@ -30,14 +30,43 @@ const token = (body, pattern) => {
   return `${snapshot}:${/\[(\d+)\]/.exec(row)[1]}`;
 };
 
+/** 行数多一些，好判断坐标点击有没有把光标移到中间 */
+const LINES = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
+
+/** 新建一个测试文稿，在 TextEdit 里后台打开。名字每次都不同，免得碰到用户自己的文稿 */
+export async function testDocument(content) {
+  const file = join(await mkdtemp(join(tmpdir(), "grimaud-")), `grimaud-test-${Date.now()}.txt`);
+  await writeFile(file, content);
+  sh("open", "-g", "-a", "TextEdit", file);
+  return file;
+}
+
+/** 把 TextEdit 加进 Grimaud，并选中这个文稿的窗口 */
+export async function openTextEdit(ui, file) {
+  const title = basename(file, ".txt");
+  await ui.locator(".dock-add").click();
+  await ui.getByRole("tab", { name: "Mac 软件" }).click();
+  // 中文系统上它显示为“文本编辑”
+  const name = await ui.evaluate(async (id) => (await window.grimaud.installedApps()).find((item) => item.bundleId === id)?.name, TEXT_EDIT);
+  assert.ok(name, "软件列表里没有 TextEdit");
+  await ui.getByLabel("搜索软件").fill(name);
+  await ui.locator(".installed button", { has: ui.getByText(name, { exact: true }) }).first().click();
+  await ui.locator(".live, .notice").first().waitFor();
+  const shown = ui.locator(".window-title", { hasText: title });
+  const option = ui.locator(".window-picker option", { hasText: title });
+  await until(async () => (await shown.count()) || (await option.count()), `窗口列表里有 ${title}`).catch(async (error) => {
+    console.log("面板：", await ui.locator(".panel").innerText());
+    throw error;
+  });
+  if (!(await shown.count())) await ui.getByLabel("选择窗口").selectOption(await option.getAttribute("value"));
+  await shown.waitFor();
+  console.log("✓ 选中测试文稿的窗口，TextEdit 共开着", (await ui.locator(".window-picker option").count()) || 1, "个窗口");
+}
+
 /** 在真的 Mac 上：TextEdit 在后台被操作，同时画面投进面板。 */
 export async function run(shots) {
-  // 名字每次都不同：TextEdit 里可能还开着用户自己的文稿，只能碰这一个
-  const file = join(await mkdtemp(join(tmpdir(), "grimaud-")), `grimaud-test-${Date.now()}.txt`);
-  const title = basename(file, ".txt");
-  await writeFile(file, "first line\n");
-  sh("open", "-g", "-a", "TextEdit", file);
-
+  const file = await testDocument("first line\n");
+  let last = "";
   const model = await startFakeModel();
   const { ui, close } = await launchBundle(model.url);
   try {
@@ -46,23 +75,7 @@ export async function run(shots) {
     if (!permissions.accessibility || !permissions.screenRecording) await ui.evaluate(() => window.grimaud.desktopPermissions(true));
     assert.deepEqual(permissions, { accessibility: true, screenRecording: true }, "请给 Grimaud 授权后重跑");
 
-    await ui.locator(".dock-add").click();
-    await ui.getByRole("tab", { name: "Mac 软件" }).click();
-    // 中文系统上它显示为“文本编辑”
-    const name = await ui.evaluate(async (id) => (await window.grimaud.installedApps()).find((item) => item.bundleId === id)?.name, TEXT_EDIT);
-    assert.ok(name, "软件列表里没有 TextEdit");
-    await ui.getByLabel("搜索软件").fill(name);
-    await ui.locator(".installed button", { has: ui.getByText(name, { exact: true }) }).first().click();
-    await ui.locator(".live, .notice").first().waitFor();
-    const shown = ui.locator(".window-title", { hasText: title });
-    const option = ui.locator(".window-picker option", { hasText: title });
-    await until(async () => (await shown.count()) || (await option.count()), `窗口列表里有 ${title}`).catch(async (error) => {
-      console.log("面板：", await ui.locator(".panel").innerText());
-      throw error;
-    });
-    if (!(await shown.count())) await ui.getByLabel("选择窗口").selectOption(await option.getAttribute("value"));
-    await shown.waitFor();
-    console.log("✓ 选中测试文稿的窗口，TextEdit 共开着", (await ui.locator(".window-picker option").count()) || 1, "个窗口");
+    await openTextEdit(ui, file);
 
     const frame = () =>
       ui.evaluate(() => {
@@ -101,23 +114,24 @@ export async function run(shots) {
       (body) => {
         // 没读到测试文稿就停下，绝不往别的文稿里写
         assert.match(lastText(body), /first line/);
-        return [tool("set_element_value", { element_token: token(body, /AXTextArea|text ?area/i), value: "written in background" })];
+        return [tool("set_element_value", { element_token: token(body, /AXTextArea|text ?area/i), value: LINES })];
       },
       [tool("read_window")],
       (body) => {
-        assert.match(lastText(body), /written in background/);
-        return [tool("invoke_menu", { path: saveMenu() })];
+        assert.match(lastText(body), /line 20/);
+        return saveMenus().map((path) => tool("invoke_menu", { path }));
       },
       (body) => {
-        console.log("保存菜单：", lastText(body));
-        return [tool("screenshot"), tool("click_at", { x: 200, y: 120 }), tool("type_text", { text: "typed " }), tool("screenshot")];
+        console.log("保存菜单（最后一种叫法）：", lastText(body));
+        return [tool("screenshot"), tool("click_at", { x: 14, y: 300 }), tool("type_text", { text: "typed" }), tool("screenshot")];
       },
       (body) => {
         console.log("按坐标点击和输入：", lastText(body));
         return [tool("read_window")];
       },
       (body) => {
-        console.log("最后的窗口内容：", lastText(body).slice(0, 1500));
+        last = lastText(body);
+        console.log("最后的窗口内容：", last.slice(0, 1500));
         return [say("写好了")];
       },
     ]);
@@ -149,8 +163,13 @@ export async function run(shots) {
       return seen && seen.hash !== before.hash ? seen : null;
     }, "画面跟着变");
     console.log("✓ 后台写入，画面实时更新，焦点没被抢", after);
-    await until(async () => (await readFile(file, "utf8")).startsWith("written in background"), "内容存进文件", 5000);
+    await until(async () => (await readFile(file, "utf8")).startsWith("line 1\nline 2\n"), "内容存进文件", 5000);
     console.log("✓ 后台用菜单存盘成功");
+    // 点在中间某一行：光标真的过去了，字才会落在中间，而不是开头或结尾
+    const text = last.replaceAll("\\n", "\n");
+    assert.match(text, /typed/, "输入的字进了文稿");
+    assert.ok(!/typedline 1\b/.test(text) && !/line 20\s*typed/.test(text), "坐标点击没有移动光标");
+    console.log("✓ 后台按坐标点击，光标移到了点的位置");
   } finally {
     await close();
     model.close();

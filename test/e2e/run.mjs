@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 
-const suites = { web: "./web.mjs", desktop: "./desktop.mjs" };
+const suites = { web: "./web.mjs", desktop: "./desktop.mjs", real: "./real.mjs" };
 const chosen = process.argv.slice(2);
 const shots = process.env.SHOTS;
 if (shots) await mkdir(shots, { recursive: true });

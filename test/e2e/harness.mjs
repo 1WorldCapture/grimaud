@@ -40,11 +40,14 @@ async function freePort() {
  */
 export async function launchBundle(modelUrl) {
   const data = await mkdtemp(join(tmpdir(), "grimaud-e2e-"));
-  const port = await freePort();
   // 直接写好模型设置，密钥走环境变量，不碰用户的钥匙串
   const model = { baseUrl: `${modelUrl}/v1`, api: "openai-completions", model: { id: "see-all", name: "全能" }, vision: true, maxTokensField: "max_tokens" };
   await writeFile(join(data, "model.json"), JSON.stringify(model));
-  const env = { GRIMAUD_DATA_DIR: data, GRIMAUD_API_KEY: "test-key" };
+  return openBundle({ GRIMAUD_DATA_DIR: data, GRIMAUD_API_KEY: "test-key" });
+}
+
+export async function openBundle(env) {
+  const port = await freePort();
   const bundle = process.env.GRIMAUD_APP ?? join(root, `dist/mac${process.arch === "arm64" ? "-arm64" : ""}/Grimaud.app`);
   execFileSync("/usr/bin/open", [
     "-n",
@@ -94,4 +97,4 @@ export async function send(ui, text) {
   await ui.getByRole("button", { name: "发送" }).click();
 }
 
-export const idle = (ui) => ui.getByRole("button", { name: "发送" }).waitFor({ timeout: 60_000 });
+export const idle = (ui, timeout = 60_000) => ui.getByRole("button", { name: "发送" }).waitFor({ timeout });
