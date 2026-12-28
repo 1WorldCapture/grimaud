@@ -30,6 +30,14 @@ fn main() {
     let made = bundle(&output, built, "grimaud", "helper", Some(resources.clone()), info).expect("打包");
     std::fs::remove_dir_all(resources).expect("清理资源目录");
     std::fs::rename(made, &app).expect("改名");
+    if std::env::var("GRIMAUD_CEF_CODECS").as_deref() == Ok("1") {
+        let status = std::process::Command::new("sh")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("cef-codecs.sh"))
+            .arg(&app)
+            .status()
+            .expect("无法启动视频解码包安装脚本");
+        assert!(status.success(), "安装视频解码包失败");
+    }
     own_keychain_item(&app);
     println!("{}", app.display());
 }
