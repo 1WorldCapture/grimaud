@@ -1,9 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { Guard } from "./guard.mjs";
 
 export const here = import.meta.dirname;
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,15 +25,24 @@ export async function until(check, what, timeout = 20_000) {
   throw new Error(`等不到：${what}（最后：${last}）`);
 }
 
-export function probe(...args) {
+/** 看护所有会弹窗口的测试：读到这里就开始看，有人在用电脑就不往下走 */
+export const guard = new Guard();
+
+function probeBinary() {
   const source = join(here, "probe.swift");
   const binary = join(here, "../target/probe");
   if (!existsSync(binary) || statSync(binary).mtimeMs < statSync(source).mtimeMs) {
     execFileSync("mkdir", ["-p", dirname(binary)]);
     execFileSync("swiftc", ["-O", source, "-o", binary], { stdio: "inherit" });
   }
-  return JSON.parse(execFileSync(binary, args.map(String), { encoding: "utf8" }));
+  return binary;
 }
+
+export const probe = (...args) => JSON.parse(execFileSync(probeBinary(), args.map(String), { encoding: "utf8" }));
+
+/** 打开应用。不能卡住进程，否则等窗口的时候看护不工作 */
+const launch = (...args) =>
+  guard.launch(async () => JSON.parse((await promisify(execFile)(probeBinary(), ["launch", ...args.map(String)])).stdout));
 
 /** 一个进程和它的所有子进程 */
 export function tree(root) {
@@ -71,7 +82,7 @@ const PAINTED = `requestAnimationFrame(() => requestAnimationFrame(() => fetch('
 const PAGE = `<!doctype html><meta charset="utf-8"><title>测试页</title>
 <style>body{font:16px/1.6 -apple-system,"PingFang SC";margin:0;background:#dff3e8}header{height:60px;background:#1f5c4a;color:#fff;padding:0 20px;display:flex;align-items:center;gap:12px}
 main{padding:20px}input,textarea{display:block;font:inherit;width:420px;margin:10px 0;padding:8px}</style>
-<header><button id="top" onclick="topClicks++">顶部按钮</button>网页自己的顶栏</header>
+<header><button id="top" onclick="topClicks++">顶部按钮</button><button id="open" onclick="open('/popup', 'p', 'width=400,height=300')">开弹窗</button>网页自己的顶栏</header>
 <main><input id="text" placeholder="单行"><textarea id="area" rows="4" placeholder="多行"></textarea><div id="rich" contenteditable style="width:420px;min-height:60px;border:1px solid #888;padding:8px"></div></main>
 <script>
 var topClicks = 0, log = [];
@@ -128,16 +139,19 @@ let nextPort = 19_300 + (process.pid % 500);
 
 /** 打开小样。background 为真时不抢焦点 */
 export async function openSpike(bundle, { data, apps, background = false, env = {} }) {
+  // 网页的接法可以从外面指定，例如 GPUI_WEB_MODE=windowed node test/check.mjs …
+  if (process.env.GPUI_WEB_MODE) env = { GPUI_WEB_MODE: process.env.GPUI_WEB_MODE, ...env };
   const port = nextPort++;
   const flags = background ? ["-g"] : [];
   const args = ["--data", data, "--control", String(port), ...apps.flatMap(([name, url]) => ["--app", `${name}=${url}`])];
   const variables = Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]);
-  const launched = probe("launch", bundle, ...flags, "-n", ...variables, "-a", bundle, "--args", ...args, ...(background ? ["--background"] : []));
+  const launched = await launch(bundle, ...flags, "-n", ...variables, "-a", bundle, "--args", ...args, ...(background ? ["--background"] : []));
   const { send, close } = await control(port);
   const quit = async () => {
     await send("quit").catch(() => {});
     close();
     await until(() => !alive(launched.pid), "小样退出", 10_000);
+    guard.closed(launched.pid);
   };
   return { ...launched, send, quit, close };
 }
@@ -147,7 +161,7 @@ export async function openElectron(bundle, { data, apps }) {
   const list = apps.map(([name, url], index) => ({ kind: "web", id: `app-${index}`, name, url, allowedHosts: [] }));
   await writeFile(join(data, "apps.json"), JSON.stringify(list));
   const port = 19_900 + Math.floor(Math.random() * 90);
-  const launched = probe("launch", bundle, "-n", "--env", `GRIMAUD_DATA_DIR=${data}`, "-a", bundle, "--args", `--remote-debugging-port=${port}`);
+  const launched = await launch(bundle, "-n", "--env", `GRIMAUD_DATA_DIR=${data}`, "-a", bundle, "--args", `--remote-debugging-port=${port}`);
   const evaluate = async (matches, expression) => {
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const page = pages.find(({ url }) => matches(url));
@@ -168,6 +182,7 @@ export async function openElectron(bundle, { data, apps }) {
     quit: async () => {
       await evaluate(shell, "window.close()");
       await until(() => !alive(launched.pid), "Electron 版退出", 10_000);
+      guard.closed(launched.pid);
     },
   };
 }

@@ -1,16 +1,17 @@
 // 公平地比网页开销：两边打开同样的网页，确认网页真的在显示、在动，再分进程测 CPU 和内存。
 // 用法：node test/compare.mjs <小样.app> <Grimaud.app>
-// 约 14 分钟，会反复开窗口、抢焦点；窗口被挡住时 Chromium 可能停画，所以期间不要用电脑。
+// 约 18 分钟，会反复开窗口、抢焦点；窗口被挡住时 Chromium 可能停画，所以期间不要用电脑。
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { alive, here, measure, openElectron, openSpike, sleep, startSite } from "./lib.mjs";
+import { alive, guard, here, measure, openElectron, openSpike, sleep, startSite } from "./lib.mjs";
 
 const [spike, electron] = process.argv.slice(2).map((path) => resolve(path));
 const ROUNDS = Number(process.env.ROUNDS ?? 2);
 const APPLE = ["Apple", "https://developer.apple.com/cn/"];
 const GITHUB = ["GitHub", "https://github.com/zed-industries/zed"];
 const MDN = ["MDN", "https://developer.mozilla.org/zh-CN/docs/Web/JavaScript"];
+guard.start();
 const site = await startSite();
 
 /** 名字、打开的网页（最后停在第一个） */
@@ -28,6 +29,7 @@ const kinds = {
   Electron: (data, apps) => openElectron(electron, { data, apps }),
   "GPUI 跟随屏幕": spikeWith({}),
   "GPUI 60 帧": spikeWith({ GPUI_WEB_FPS: "60" }),
+  "GPUI 直接显示": spikeWith({ GPUI_WEB_MODE: "windowed" }),
 };
 
 // 都写成一行，小样的控制口一行一条命令

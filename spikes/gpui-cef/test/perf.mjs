@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { alive, here, openElectron, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
+import { alive, guard, here, openElectron, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
 
 const [spike, electron] = process.argv.slice(2).map((path) => resolve(path));
 const RUNS = Number(process.env.RUNS ?? 7);
@@ -15,6 +15,7 @@ const REAL_PAGES = [
   ["MDN", "https://developer.mozilla.org/zh-CN/docs/Web/JavaScript"],
 ];
 
+guard.start();
 const site = await startSite();
 const temporary = [];
 const freshDir = async () => {

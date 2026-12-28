@@ -1,0 +1,608 @@
+diff --git a/src/browser.rs b/src/browser.rs
+index 5e1191f..27587a5 100644
+--- a/src/browser.rs
++++ b/src/browser.rs
+@@ -404,7 +404,7 @@ pub(crate) fn create_browser(page: &PageRef, url: &str) -> Result<(), String> {
+     runtime::ensure_started()?;
+     let profile = page.borrow().profile.clone();
+     let mut context = profile.context();
+-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
++    #[cfg_attr(target_os = "linux", allow(unused_mut))]
+     let mut window_info = window_info(runtime::mode());
+     let settings = browser_settings(page.borrow().frame_rate);
+     let mut client = client(page);
+@@ -413,6 +413,10 @@ pub(crate) fn create_browser(page: &PageRef, url: &str) -> Result<(), String> {
+     if runtime::mode() == Mode::Windowed {
+         window_info = crate::platform::windows::child_window_info(window_info);
+     }
++    #[cfg(target_os = "macos")]
++    if runtime::mode() == Mode::Windowed {
++        window_info = crate::platform::macos_view::child_window_info(window_info);
++    }
+     let created = browser_host_create_browser(
+         Some(&window_info),
+         Some(&mut client),
+@@ -922,6 +926,10 @@ wrap_life_span_handler! {
+                 if mode == Mode::Windowed {
+                     *window_info = crate::platform::windows::child_window_info(window_info.clone());
+                 }
++                #[cfg(target_os = "macos")]
++                if mode == Mode::Windowed {
++                    *window_info = crate::platform::macos_view::child_window_info(window_info.clone());
++                }
+             }
+             if let Some(client) = client {
+                 *client = Some(self::client(&popup));
+@@ -945,7 +953,19 @@ wrap_life_span_handler! {
+             }
+         }
+ 
+-        fn do_close(&self, _browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
++        fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
++            // CEF would close the window its view is in: the app's.
++            #[cfg(target_os = "macos")]
++            if runtime::mode() == Mode::Windowed
++                && let Some(host) = browser.and_then(|b| b.host())
++            {
++                let view = host.window_handle() as usize;
++                drop(host);
++                defer(move || crate::platform::macos_view::remove_browser_view(view));
++                return 1;
++            }
++            #[cfg(not(target_os = "macos"))]
++            let _ = browser;
+             0
+         }
+ 
+@@ -1382,7 +1402,8 @@ wrap_keyboard_handler! {
+             _event: Option<&KeyEvent>,
+             _os_event: *mut u8,
+         ) -> ::std::os::raw::c_int {
+-            1
++            // Chromium's own view got the key first: the menu hasn't seen it.
++            (runtime::mode() != Mode::Windowed) as i32
+         }
+     }
+ }
+diff --git a/src/element.rs b/src/element.rs
+index 8bd645d..6fd6661 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -16,7 +16,7 @@ use gpui::{
+ 
+ use crate::browser::{self, Geometry, Page, PageRef};
+ use crate::platform::{self, Placement};
+-use crate::runtime;
++use crate::runtime::{self, Mode};
+ use crate::webview::WebView;
+ 
+ /// Holes and drawn pages of each window, this frame and the last.
+@@ -89,6 +89,10 @@ fn finish_frame(window: &Window) -> Vec<Bounds<Pixels>> {
+             }
+             Err(_) => None,
+         };
++        if runtime::mode() == Mode::Windowed {
++            // Chromium sees its own window or view hide.
++            continue;
++        }
+         // Pages off screen keep running, but Chromium stops drawing them, as
+         // it does for background tabs. `GPUI_WEB_HIDDEN=slow` keeps them
+         // drawing slowly instead.
+@@ -387,7 +391,8 @@ impl Element for WebViewElement {
+             presenter.place(&placement, window, cx)
+         });
+         if let Some(host) = &host {
+-            if resized {
++            let windowless = runtime::mode() != Mode::Windowed;
++            if resized && windowless {
+                 host.was_resized();
+             }
+             if rescaled {
+@@ -399,7 +404,7 @@ impl Element for WebViewElement {
+             }
+             // Back from off screen, or a new display.
+             let rate = rate.unwrap_or(self.page.borrow().frame_rate);
+-            if host.windowless_frame_rate() != rate {
++            if windowless && host.windowless_frame_rate() != rate {
+                 host.set_windowless_frame_rate(rate);
+             }
+         }
+@@ -426,7 +431,9 @@ impl Element for WebViewElement {
+             let keystrokes = app_keystrokes(cx);
+             self.page.borrow_mut().app_keystrokes = keystrokes;
+         }
+-        if focused {
++        // Chromium's own view takes text input itself.
++        let native_input = cfg!(target_os = "macos") && runtime::mode() == Mode::Windowed;
++        if focused && !native_input {
+             window.handle_input(
+                 &self.focus,
+                 ElementInputHandler::new(bounds, self.view.clone()),
+diff --git a/src/platform/macos.rs b/src/platform/macos.rs
+index d74e065..31fe220 100644
+--- a/src/platform/macos.rs
++++ b/src/platform/macos.rs
+@@ -180,7 +180,7 @@ pub(crate) fn install_app_protocol() {
+ }
+ 
+ /// Runs `f` without Core Animation's implicit animations.
+-fn without_animation(f: impl FnOnce()) {
++pub(super) fn without_animation(f: impl FnOnce()) {
+     unsafe {
+         let _: () = msg_send![class!(CATransaction), begin];
+         let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+@@ -189,6 +189,34 @@ fn without_animation(f: impl FnOnce()) {
+     }
+ }
+ 
++/// `bounds`, in GPUI's window coordinates, as a frame in `superview`.
++///
++/// # Safety
++/// `superview` is a live `NSView`; main thread only.
++pub(super) unsafe fn frame_in_superview(
++    superview: *mut AnyObject,
++    bounds: &gpui::Bounds<gpui::Pixels>,
++) -> NSRect {
++    let (flipped, host): (Bool, NSRect) = unsafe {
++        (
++            msg_send![superview, isFlipped],
++            msg_send![superview, bounds],
++        )
++    };
++    let (x, y, w, h) = (
++        f32::from(bounds.origin.x) as f64,
++        f32::from(bounds.origin.y) as f64,
++        f32::from(bounds.size.width) as f64,
++        f32::from(bounds.size.height) as f64,
++    );
++    let y = if flipped.as_bool() {
++        y
++    } else {
++        host.size.height - y - h
++    };
++    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
++}
++
+ pub(crate) struct LayerPresenter {
+     /// GPUI's view, and ours below it in the same superview.
+     gpui_view: *mut AnyObject,
+@@ -447,20 +475,7 @@ impl Presenter for LayerPresenter {
+             if superview.is_null() {
+                 return;
+             }
+-            let flipped: Bool = msg_send![superview, isFlipped];
+-            let host: NSRect = msg_send![superview, bounds];
+-            let (x, y, w, h) = (
+-                f32::from(bounds.origin.x) as f64,
+-                f32::from(bounds.origin.y) as f64,
+-                f32::from(bounds.size.width) as f64,
+-                f32::from(bounds.size.height) as f64,
+-            );
+-            let y = if flipped.as_bool() {
+-                y
+-            } else {
+-                host.size.height - y - h
+-            };
+-            let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
++            let frame = frame_in_superview(superview, &bounds);
+             let view = self.view;
+             let moved = self.frame != Some(frame);
+             let show = !self.shown;
+diff --git a/src/platform/macos_view.rs b/src/platform/macos_view.rs
+new file mode 100644
+index 0000000..4bfe44f
+--- /dev/null
++++ b/src/platform/macos_view.rs
+@@ -0,0 +1,290 @@
++//! macOS, `GPUI_WEB_MODE=windowed`: Chromium's own view under GPUI's.
++//!
++//! The Windows arrangement: Chromium composites the page itself (no copies),
++//! in a view below GPUI's, whose transparent window leaves a hole for it.
++//! GPUI's view covers the page's, so GPUI gets the mouse and passes on what
++//! hits the page. The keyboard goes to Chromium's view while the page has
++//! focus (native input and IME), after the app's shortcuts had their turn.
++
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::ffi::c_void;
++use std::sync::OnceLock;
++
++use anyhow::{Result, bail};
++use cef::{Browser, ImplBrowser as _, ImplBrowserHost as _, Rect, WindowInfo};
++use gpui::{App, Window};
++use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
++use objc2::{class, msg_send, sel};
++use objc2_foundation::{NSPoint, NSRect, NSSize};
++use raw_window_handle::{HasWindowHandle, RawWindowHandle};
++
++use super::macos::{frame_in_superview, without_animation};
++use super::{Placement, Presenter};
++
++thread_local! {
++    /// The GPUI view above each container on screen.
++    static ABOVE: RefCell<HashMap<usize, usize>> = RefCell::new(HashMap::new());
++}
++
++/// Command and Control: what AppKit offers as key equivalents.
++const SHORTCUT_FLAGS: usize = (1 << 20) | (1 << 18);
++
++/// AppKit offers key equivalents to the lowest view first, and Chromium's
++/// takes them all: let GPUI's bindings go before it.
++extern "C-unwind" fn perform_key_equivalent(
++    this: &AnyObject,
++    _cmd: Sel,
++    event: *mut AnyObject,
++) -> Bool {
++    let this_ptr = this as *const AnyObject as *mut AnyObject;
++    let Some(gpui_view) = ABOVE.with_borrow(|above| above.get(&(this_ptr as usize)).copied())
++    else {
++        return Bool::NO;
++    };
++    unsafe {
++        if !has_keyboard(this_ptr) {
++            return Bool::NO;
++        }
++        let flags: usize = msg_send![event, modifierFlags];
++        if flags & SHORTCUT_FLAGS != 0 {
++            let handled: Bool = msg_send![gpui_view as *mut AnyObject, performKeyEquivalent: event];
++            if handled.as_bool() {
++                return Bool::YES;
++            }
++        }
++        msg_send![super(this_ptr, class!(NSView)), performKeyEquivalent: event]
++    }
++}
++
++fn container_class() -> &'static AnyClass {
++    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
++    CLASS.get_or_init(|| {
++        let mut builder =
++            ClassBuilder::new(c"GpuiWebContainer", class!(NSView)).expect("registered once");
++        // SAFETY: the signature is `performKeyEquivalent:`'s.
++        unsafe {
++            builder.add_method(
++                sel!(performKeyEquivalent:),
++                perform_key_equivalent
++                    as extern "C-unwind" fn(&'static AnyObject, Sel, *mut AnyObject) -> Bool,
++            );
++        }
++        builder.register()
++    })
++}
++
++/// Whether `view` or a view inside it has the keyboard.
++unsafe fn has_keyboard(view: *mut AnyObject) -> bool {
++    unsafe {
++        let window: *mut AnyObject = msg_send![view, window];
++        if window.is_null() {
++            return false;
++        }
++        let responder: *mut AnyObject = msg_send![window, firstResponder];
++        if responder.is_null() {
++            return false;
++        }
++        let is_view: Bool = msg_send![responder, isKindOfClass: class!(NSView)];
++        if !is_view.as_bool() {
++            return false;
++        }
++        let inside: Bool = msg_send![responder, isDescendantOf: view];
++        inside.as_bool()
++    }
++}
++
++/// Gives the keyboard back to GPUI's view if `view` has it.
++unsafe fn release_keyboard(view: *mut AnyObject, gpui_view: *mut AnyObject) {
++    unsafe {
++        if has_keyboard(view) {
++            let window: *mut AnyObject = msg_send![view, window];
++            let _: Bool = msg_send![window, makeFirstResponder: gpui_view];
++        }
++    }
++}
++
++/// Window info for a page in a container view of its own, off screen until
++/// it is placed. CEF keeps an unretained pointer to the container, so it
++/// lives until the page has closed.
++pub(crate) fn child_window_info(info: WindowInfo) -> WindowInfo {
++    let (width, height) = (1280, 800);
++    let frame = NSRect::new(
++        NSPoint::new(0., 0.),
++        NSSize::new(width as f64, height as f64),
++    );
++    // SAFETY: called on the main thread. The container's one reference is
++    // given up by the presenter; a page never shown keeps it.
++    let container: *mut AnyObject = unsafe {
++        let container: *mut AnyObject = msg_send![container_class(), alloc];
++        let container: *mut AnyObject = msg_send![container, initWithFrame: frame];
++        let _: () = msg_send![container, setWantsLayer: true];
++        container
++    };
++    info.set_as_child(
++        container as *mut c_void,
++        &Rect {
++            x: 0,
++            y: 0,
++            width,
++            height,
++        },
++    )
++}
++
++/// Takes Chromium's view out of its container: CEF destroys the browser when
++/// the view goes. (Left to itself, CEF would close the app's window.)
++pub(crate) fn remove_browser_view(view: usize) {
++    let view = view as *mut AnyObject;
++    // SAFETY: `do_close` ran for this view and nothing else removes it.
++    objc2::rc::autoreleasepool(|_| unsafe {
++        let container: *mut AnyObject = msg_send![view, superview];
++        if let Some(gpui_view) =
++            ABOVE.with_borrow(|above| above.get(&(container as usize)).copied())
++        {
++            release_keyboard(view, gpui_view as *mut AnyObject);
++        }
++        let _: () = msg_send![view, removeFromSuperview];
++    });
++}
++
++pub(crate) struct ViewPresenter {
++    gpui_view: *mut AnyObject,
++    /// Ours, once the browser exists; Chromium's view fills it.
++    container: Option<*mut AnyObject>,
++    browser: Option<Browser>,
++    shown: bool,
++    frame: Option<NSRect>,
++    focused: bool,
++    /// The page should have the keyboard but wasn't on screen to take it.
++    focus_pending: bool,
++}
++
++impl ViewPresenter {
++    pub fn new(window: &mut Window) -> Result<Self> {
++        let gpui_view = match HasWindowHandle::window_handle(window)?.as_raw() {
++            RawWindowHandle::AppKit(h) => h.ns_view.as_ptr() as *mut AnyObject,
++            other => bail!("not an AppKit window ({other:?})"),
++        };
++        let superview: *mut AnyObject = unsafe { msg_send![gpui_view, superview] };
++        if superview.is_null() {
++            bail!("GPUI's view has no superview");
++        }
++        Ok(Self {
++            gpui_view,
++            container: None,
++            browser: None,
++            shown: false,
++            frame: None,
++            focused: false,
++            focus_pending: false,
++        })
++    }
++}
++
++impl Presenter for ViewPresenter {
++    fn punches_hole(&self) -> bool {
++        true
++    }
++
++    fn has_content(&self) -> bool {
++        self.container.is_some()
++    }
++
++    fn place(&mut self, place: &Placement, _window: &mut Window, _cx: &mut App) {
++        let Some(container) = self.container else {
++            return;
++        };
++        // SAFETY: main thread; the container is ours, GPUI's view outlives us.
++        unsafe {
++            let superview: *mut AnyObject = msg_send![self.gpui_view, superview];
++            if superview.is_null() {
++                return;
++            }
++            let parent: *mut AnyObject = msg_send![container, superview];
++            if parent != superview {
++                // NSWindowBelow, relative to nothing: under every subview.
++                let _: () = msg_send![superview, addSubview: container, positioned: -1isize, relativeTo: std::ptr::null_mut::<AnyObject>()];
++                ABOVE.with_borrow_mut(|above| {
++                    above.insert(container as usize, self.gpui_view as usize)
++                });
++                self.frame = None;
++            }
++            let frame = frame_in_superview(superview, &place.visible);
++            let moved = self.frame != Some(frame);
++            if moved || !self.shown {
++                without_animation(|| {
++                    if moved {
++                        // Chromium's view resizes along with it.
++                        let _: () = msg_send![container, setFrame: frame];
++                    }
++                    let _: () = msg_send![container, setHidden: false];
++                });
++            }
++            self.frame = Some(frame);
++        }
++        self.shown = true;
++        if std::mem::take(&mut self.focus_pending)
++            && let Some(host) = self.browser.as_ref().and_then(|b| b.host())
++        {
++            host.set_focus(1);
++        }
++    }
++
++    /// Chromium notices its view is hidden and stops drawing.
++    fn hide(&mut self) {
++        if let (true, Some(container)) = (self.shown, self.container) {
++            unsafe {
++                release_keyboard(container, self.gpui_view);
++                without_animation(|| {
++                    let _: () = msg_send![container, setHidden: true];
++                });
++            }
++            self.focus_pending = self.focused;
++        }
++        self.shown = false;
++    }
++
++    fn set_browser(&mut self, browser: &Browser) {
++        if self.container.is_some() {
++            return;
++        }
++        let Some(host) = browser.host() else { return };
++        let view = host.window_handle() as *mut AnyObject;
++        if view.is_null() {
++            return;
++        }
++        let container: *mut AnyObject = unsafe { msg_send![view, superview] };
++        if !container.is_null() {
++            self.container = Some(container);
++            self.browser = Some(browser.clone());
++            self.focus_pending = self.focused;
++        }
++    }
++
++    fn focus_changed(&mut self, focused: bool) {
++        self.focused = focused;
++        if focused {
++            // The caller focuses a page on screen.
++            self.focus_pending = !self.shown;
++        } else {
++            self.focus_pending = false;
++            if let Some(container) = self.container {
++                unsafe { release_keyboard(container, self.gpui_view) };
++            }
++        }
++    }
++}
++
++impl Drop for ViewPresenter {
++    fn drop(&mut self) {
++        if let Some(container) = self.container {
++            unsafe {
++                release_keyboard(container, self.gpui_view);
++                ABOVE.with_borrow_mut(|above| above.remove(&(container as usize)));
++                let _: () = msg_send![container, removeFromSuperview];
++                let _: () = msg_send![container, release];
++            }
++        }
++    }
++}
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index 58b2ec4..7e85677 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -5,6 +5,8 @@
+ //! - macOS: a layer of our own behind GPUI's view, showing a pool of
+ //!   IOSurfaces fed by one Metal blit per frame ([`macos`]); GPUI leaves a
+ //!   hole.
++//!   With `GPUI_WEB_MODE=windowed`, Chromium's own view under GPUI's
++//!   ([`macos_view`]).
+ //! - Windows: Chromium's own child window under GPUI's DirectComposition
+ //!   target ([`windows`]); GPUI leaves a hole.
+ //! - Elsewhere (X11, or when the above can't start): CPU frames drawn as a
+@@ -18,6 +20,8 @@ use crate::runtime::Mode;
+ pub(crate) mod cpu;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod macos;
++#[cfg(target_os = "macos")]
++pub(crate) mod macos_view;
+ #[cfg(target_os = "linux")]
+ pub(crate) mod wayland;
+ #[cfg(target_os = "windows")]
+@@ -148,7 +152,11 @@ pub(crate) fn mode() -> Mode {
+         Mode::Software
+     };
+     #[cfg(target_os = "macos")]
+-    return Mode::SharedTexture;
++    return if env("GPUI_WEB_MODE").as_deref() == Some("windowed") {
++        Mode::Windowed
++    } else {
++        Mode::SharedTexture
++    };
+     #[cfg(target_os = "windows")]
+     return if windows::direct_composition() {
+         Mode::Windowed
+@@ -251,6 +259,11 @@ pub(crate) fn create(window: &mut Window, mode: Mode) -> Box<dyn Presenter> {
+         Mode::Windowed => {
+             #[cfg(target_os = "windows")]
+             return Box::new(windows::WindowedPresenter::new(window));
++            #[cfg(target_os = "macos")]
++            match macos_view::ViewPresenter::new(window) {
++                Ok(presenter) => return Box::new(presenter),
++                Err(err) => tracing::warn!("web view: no place for Chromium's view ({err:#})"),
++            }
+         }
+         Mode::SharedTexture => {
+             #[cfg(target_os = "linux")]
+diff --git a/src/runtime.rs b/src/runtime.rs
+index 5520588..5d08fac 100644
+--- a/src/runtime.rs
++++ b/src/runtime.rs
+@@ -28,8 +28,8 @@ pub(crate) enum Mode {
+     SharedTexture,
+     /// Off-screen rendering into CPU buffers.
+     Software,
+-    /// Chromium's own child window (Windows).
+-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
++    /// Chromium's own child window (Windows) or view (macOS, on request).
++    #[cfg_attr(target_os = "linux", allow(dead_code))]
+     Windowed,
+ }
+ 
+@@ -343,7 +343,7 @@ fn start(options: &RuntimeOptions, mode: Mode) -> Result<(), StartFailure> {
+     let settings = Settings {
+         no_sandbox: 0,
+         external_message_pump: 1,
+-        windowless_rendering_enabled: 1,
++        windowless_rendering_enabled: (mode != Mode::Windowed) as i32,
+         root_cache_path: path_string(&options.root_cache_dir),
+         cache_path: path_string(&options.root_cache_dir.join("Default")),
+         persist_session_cookies: 1,
+@@ -499,6 +499,20 @@ fn path_string(path: &Path) -> CefString {
+     CefString::from(path.to_string_lossy().as_ref())
+ }
+ 
++/// One turn of the message loop while shutting down, when the pump doesn't
++/// run. macOS destroys a browser with its view, which autorelease pools can
++/// keep.
++fn turn() {
++    let work = || {
++        do_message_loop_work();
++        crate::browser::run_deferred();
++    };
++    #[cfg(target_os = "macos")]
++    objc2::rc::autoreleasepool(|_| work());
++    #[cfg(not(target_os = "macos"))]
++    work();
++}
++
+ /// Closes every browser, letting each save its state, then stops CEF.
+ /// Blocks for up to `timeout`; call it when the app quits.
+ pub fn shutdown(timeout: Duration) {
+@@ -509,12 +523,12 @@ pub fn shutdown(timeout: Duration) {
+     let deadline = Instant::now() + timeout;
+     let live = RUNTIME.with_borrow(|r| r.as_ref().map(|r| r.live.clone()));
+     while live.as_ref().is_some_and(|l| l.get() > 0) && Instant::now() < deadline {
+-        do_message_loop_work();
++        turn();
+         std::thread::sleep(Duration::from_millis(5));
+     }
+     // A few more turns let CEF release what the closed browsers held.
+     for _ in 0..10 {
+-        do_message_loop_work();
++        turn();
+         std::thread::sleep(Duration::from_millis(2));
+     }
+     crate::browser::run_deferred();
+diff --git a/src/webview.rs b/src/webview.rs
+index 62abef8..9320616 100644
+--- a/src/webview.rs
++++ b/src/webview.rs
+@@ -448,6 +448,10 @@ impl WebView {
+     }
+ 
+     pub(crate) fn send_key(&self, keystroke: &Keystroke, down: bool, held: bool) {
++        // Chromium's own view gets the key itself.
++        if cfg!(target_os = "macos") && crate::runtime::mode() == crate::runtime::Mode::Windowed {
++            return;
++        }
+         let Some(event) = crate::input::key_down_up(keystroke, down, held) else {
+             return;
+         };

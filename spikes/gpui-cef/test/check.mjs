@@ -5,11 +5,12 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { here, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
+import { guard, here, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
 
 const [first, second] = process.argv.slice(2).map((path) => resolve(path));
 const shots = join(here, "../results");
 await mkdir(shots, { recursive: true });
+guard.start();
 const site = await startSite();
 const data = await mkdtemp(join(tmpdir(), "grimaud-spike-"));
 const results = [];
@@ -136,6 +137,27 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
     await until(async () => (await app.send("status")).messages.at(-1) === "你好世界，𠮷👍", "回车发出", 3000);
   });
 
+  await step("焦点在网页里时，Command + L 仍然打开地址栏", async () => {
+    await app.send("focus page");
+    await app.send(`eval (document.getElementById('text').focus(), true)`);
+    await sleep(200);
+    await app.send("command-l");
+    await until(async () => (await app.send("status")).bar, "地址栏打开", 3000);
+    await app.send("focus page");
+    await app.send(`move ${left + 300} 500`);
+    await until(async () => !(await app.send("status")).bar, "地址栏收起", 3000);
+  });
+  await step("网页弹窗能打开，关掉后回到原来的网页", async () => {
+    const at = await app.send("eval (() => { const r = document.getElementById('open').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()");
+    await app.send(`click ${left + at[0]} ${at[1]}`);
+    await until(async () => (await app.send("status")).popup && (await app.send("eval location.pathname")) === "/popup", "弹窗打开", 5000);
+    await sleep(500);
+    await app.send("eval setTimeout(() => window.close(), 50)");
+    await until(async () => !(await app.send("status")).popup, "弹窗关掉", 5000);
+    await sleep(500);
+    assert.equal(await app.send("eval location.pathname"), "/login", "回到原来的网页");
+  });
+
   await step("登录后正常退出、重新打开，登录还在", async () => {
     await app.send(`eval ${STORE.replaceAll("\n", " ")}`);
     await app.quit();
@@ -156,6 +178,7 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
     await app.send(`eval (location.href='/login', true)`);
     await sleep(40_000);
     process.kill(app.pid, "SIGKILL");
+    guard.closed(app.pid);
     await sleep(2500);
     const next = await visit(second);
     assert.match(next.cookies, /user=demo/);

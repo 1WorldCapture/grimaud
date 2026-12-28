@@ -3,13 +3,14 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { alive, here, measure, openSpike, sleep, startSite } from "./lib.mjs";
+import { alive, guard, here, measure, openSpike, sleep, startSite } from "./lib.mjs";
 
 const spike = resolve(process.argv[2]);
 const APPLE = ["Apple", "https://developer.apple.com/cn/"];
 const GITHUB = ["GitHub", "https://github.com/zed-industries/zed"];
 const MDN = ["MDN", "https://developer.mozilla.org/zh-CN/docs/Web/JavaScript"];
 const OLD = { GPUI_WEB_HIDDEN: "slow", GPUI_WEB_FPS: "60" };
+guard.start();
 const site = await startSite();
 const animated = ["动画", `${site.base}/animate`];
 

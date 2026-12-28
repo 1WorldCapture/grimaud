@@ -506,6 +506,11 @@ async fn run_command(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle,
             window.update(cx, |_, window, _| ime::send(window, input)).map_err(fail)??;
             Ok(json!(true))
         }
+        // 只用来试 Command + L：37 是 L 在键盘上的位置
+        "command-l" => {
+            window.update(cx, |_, window, _| ime::send(window, ime::Input::Command('l', 37))).map_err(fail)??;
+            Ok(json!(true))
+        }
         "key" => {
             let keystroke = Keystroke::parse(rest).map_err(|error| error.to_string())?;
             let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;
