@@ -2,6 +2,7 @@
 name = "grimaud"
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 default-run = "grimaud"
 
@@ -13,14 +14,18 @@ dox = ["gpui_web/dox"]
 
 [dependencies]
 gpui_web = { path = "crates/gpui-web", default-features = false }
-gpui-kit = "=0.7.1"
+gpui-kit = "=0.12.0"
+sewana-core = "=0.2.0"
+sewana-store = "=0.2.0"
+sewana-ui = { path = "vendor/sewana-ui", version = "=0.2.0" }
 # 在后台操作桌面软件。标签 cua-driver-rs-v0.87.0，和 Electron 版用的同一版
 cua-driver-sdk = { git = "https://github.com/trycua/cua", rev = "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1" }
 cua-driver-contract = { git = "https://github.com/trycua/cua", rev = "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1" }
-gpui = { package = "gpui-pre", version = "=0.3.8" }
+gpui = { package = "gpui-pre", version = "=0.3.15" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+regex = "1"
 async-channel = "2"
 async-trait = "0.1"
 base64 = "0.22"
@@ -47,8 +52,6 @@ objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 objc2-screen-capture-kit = "0.3"
 block2 = "0.6"
-core-foundation = "0.10"
-core-video = "0.5.2"
 dispatch2 = "0.3"
 cef = { version = "=154.5.0", default-features = false, features = ["build-util", "sandbox"] }
 semver = "1"
@@ -56,6 +59,7 @@ security-framework = "3"
 
 [workspace]
 members = ["crates/gpui-web"]
+exclude = ["vendor/sewana-ui"]
 
 [profile.release]
 debug = 1

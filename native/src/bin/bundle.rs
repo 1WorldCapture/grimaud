@@ -36,6 +36,8 @@ fn main() {
     let made = bundle(&output, built, "grimaud", "helper", Some(resources.clone()), info).expect("打包");
     std::fs::remove_dir_all(resources).expect("清理资源目录");
     std::fs::rename(made, &app).expect("改名");
+    std::fs::write(app.join("Contents/Resources/sewana-ui-LICENSE-MIT.txt"), include_bytes!("../../vendor/sewana-ui/LICENSE-MIT"))
+        .expect("写入 Sewana 许可证");
     if use_codecs {
         let status = std::process::Command::new("sh")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("cef-codecs.sh"))

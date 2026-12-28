@@ -1,0 +1,32 @@
+[package]
+edition = "2024"
+rust-version = "1.100"
+name = "sewana-ui"
+version = "0.2.0"
+authors = ["Kachain Fuangsung"]
+publish = false
+description = "GPUI components for agent UIs: chat, streaming markdown, tool call cards with approvals, state, plan, files and subagent panels, run timeline."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kfuangsung/sewana"
+
+[dependencies.gpui-kit]
+version = "=0.12.0"
+
+[dependencies.serde_json]
+version = "1.0.154"
+features = ["preserve_order"]
+
+[dependencies.sewana-core]
+version = "0.2.0"
+
+[dependencies.sewana-store]
+version = "0.2.0"
+
+[lints.clippy]
+dbg_macro = "warn"
+large_enum_variant = "allow"
+todo = "warn"
+unwrap_used = "warn"
+
+[lints.rust]
+unsafe_code = "forbid"

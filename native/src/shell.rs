@@ -82,7 +82,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let this = cx.weak_entity();
-        let agent = cx.new(|_| Agent::home(store.home_dir(), models.clone(), this.clone(), transcript));
+        let agent = cx.new(|cx| Agent::home(store.home_dir(), models.clone(), this.clone(), transcript, cx));
         let on_agent = cx.observe(&agent, |_, _, cx| cx.notify());
         let home = cx.new(|cx| Chat::home(this, agent, window, cx));
         let fits = Rc::new(RefCell::new(Fits::open(store.root())));
@@ -198,7 +198,7 @@ impl Shell {
     pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(None, window, cx);
         self.selected = None;
-        let composer = self.home.read(cx).composer().focus_handle(cx);
+        let composer = self.home.read(cx).view().focus_handle(cx);
         composer.focus(window, cx);
         cx.notify();
     }
@@ -208,7 +208,7 @@ impl Shell {
         self.leave(Some(id), window, cx);
         if !self.panels.contains_key(id) {
             let (panel, stage) = self.create_panel(&app, window, cx);
-            let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), stage) {
+            let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), stage, cx) {
                 Ok(agent) => cx.new(|_| agent),
                 Err(error) => {
                     close(&panel, cx);

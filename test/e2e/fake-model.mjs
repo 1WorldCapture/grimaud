@@ -38,7 +38,7 @@ export async function startFakeModel() {
     const send = (delta, finish_reason = null) =>
       response.write(`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     let index = 0;
-    for (const block of blocks) {
+    for await (const block of blocks) {
       if (block.text !== undefined) send({ content: block.text });
       else send({ tool_calls: [{ index, id: `call_${requests.length}_${index++}`, type: "function", function: { name: block.name, arguments: JSON.stringify(block.input) } }] });
     }

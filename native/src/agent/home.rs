@@ -83,7 +83,7 @@ pub async fn run(
 /// 在对话里放一张能点开的卡片
 fn show(agent: &WeakEntity<Agent>, added: anyhow::Result<AppConfig>, cx: &mut AsyncApp) -> Result<String, String> {
     let app = added.map_err(|error| format!("{error:#}"))?;
-    agent.update(cx, |agent, cx| agent.add(Item::App(app.id), cx)).ok();
+    agent.update(cx, |agent, cx| agent.add(Item::App { text: app.id }, cx)).ok();
     Ok(format!("已添加「{}」，对话里有打开它的卡片", app.name))
 }
 
