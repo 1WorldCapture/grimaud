@@ -29,14 +29,16 @@ node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 
 ## 在 Apple 芯片的 Mac 上播放 H.264 和 AAC
 
-普通打包使用官方 CEF。需要在本机播放 X 等网站的视频时，可以单独打包一个支持 H.264 和 AAC 的版本。
+在 Apple 芯片的 Mac 上，直接运行 `./pack.sh` 就会启用 H.264 和 AAC。Intel Mac 默认使用官方 CEF。
 
 ```sh
-GRIMAUD_CEF_CODECS=1 ./pack.sh dist/codecs
-node test/codecs.mjs dist/codecs/Grimaud.app
+./pack.sh
+node test/codecs.mjs dist/Grimaud.app
 ```
 
-编译时仍用官方 SDK。打包时，`cef-codecs.sh` 从 [GodwinMix 的 CEF 154.0.34 发行页](https://github.com/psmux/godwinmix-cef/releases/tag/cef-154.0.34) 下载第三方运行库，把压缩包缓存在 `~/Library/Caches/grimaud/cef-codecs`。每次打包都核对 SHA-256、架构、CEF 版本和 Chromium 修订号，再沿用原有的钥匙串名称和签名流程。升级 CEF 时需要重新核对来源、版本和校验值。
+如需使用官方 CEF，可运行 `GRIMAUD_CEF_CODECS=0 ./pack.sh dist/official`。原有的 `GRIMAUD_CEF_CODECS=1` 仍可显式启用解码包。
+
+编译时仍用官方 SDK。启用解码包时，`cef-codecs.sh` 从 [GodwinMix 的 CEF 154.0.34 发行页](https://github.com/psmux/godwinmix-cef/releases/tag/cef-154.0.34) 下载第三方运行库，把压缩包缓存在 `~/Library/Caches/grimaud/cef-codecs`。每次打包都核对 SHA-256、架构、CEF 版本和 Chromium 修订号，再沿用原有的钥匙串名称和签名流程。升级 CEF 时需要重新核对来源、版本和校验值。
 
 播放测试需要本机有带 libx264 的 ffmpeg。它使用临时数据目录，生成一段带声音的 MP4，通过 Media Source Extensions 播放并检查画面和音频。测试不使用真实账号。
 
