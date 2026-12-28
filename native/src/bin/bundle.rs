@@ -12,6 +12,12 @@ fn main() {
     use cef::build_util::mac::{BundleInfo, bundle};
     use std::path::{Path, PathBuf};
 
+    let use_codecs = match std::env::var("GRIMAUD_CEF_CODECS").as_deref() {
+        Err(std::env::VarError::NotPresent) => cfg!(target_arch = "aarch64"),
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => panic!("GRIMAUD_CEF_CODECS 只能设为 0 或 1"),
+    };
     let output = PathBuf::from(std::env::args().nth(1).expect("要写输出目录"));
     std::fs::create_dir_all(&output).expect("建输出目录");
     let app = output.join("Grimaud.app");
@@ -30,7 +36,7 @@ fn main() {
     let made = bundle(&output, built, "grimaud", "helper", Some(resources.clone()), info).expect("打包");
     std::fs::remove_dir_all(resources).expect("清理资源目录");
     std::fs::rename(made, &app).expect("改名");
-    if std::env::var("GRIMAUD_CEF_CODECS").as_deref() == Ok("1") {
+    if use_codecs {
         let status = std::process::Command::new("sh")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("cef-codecs.sh"))
             .arg(&app)
