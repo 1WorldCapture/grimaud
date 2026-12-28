@@ -7,13 +7,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::agent::models::{Choice, Connection, Listed, Models, Saved};
+use crate::field;
 
 /// 模型多于这么多个时才显示搜索框
 const SEARCH_FROM: usize = 12;
@@ -219,10 +220,9 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let small = |text: String| div().text_size(px(12.)).text_color(theme.muted_foreground).child(text);
-        let field = |label: &str, input: &Entity<InputState>| v_flex().gap_1p5().child(small(label.into())).child(Input::new(input));
         let intro = match &self.saved {
             Some(saved) => format!("现在用的是 {}。所有应用共用这一个模型。", saved.model.name),
             None => "填一个兼容 OpenAI 或 Anthropic 接口的服务。所有应用共用这一个模型。".into(),
@@ -242,15 +242,15 @@ impl Render for Settings {
         v_flex()
             .gap_4()
             .child(small(intro))
-            .child(field("Base URL", &self.base_url))
-            .child(field("API key", &self.key))
+            .child(v_flex().gap_1p5().child(small("Base URL".into())).child(field::input(&self.base_url, |input| input, window, cx)))
+            .child(v_flex().gap_1p5().child(small("API key".into())).child(field::input(&self.key, |input| input, window, cx)))
             .when_some(connection, |this, connection| {
                 let count = connection.models.len();
                 this.child(
                     v_flex()
                         .gap_1p5()
                         .child(small(format!("默认模型（共 {count} 个）")))
-                        .when(count > SEARCH_FROM, |this| this.child(Input::new(&self.search)))
+                        .when(count > SEARCH_FROM, |this| this.child(field::input(&self.search, |input| input, window, cx)))
                         .child(self.list(&connection, cx)),
                 )
             })

@@ -8,6 +8,7 @@ mod control;
 mod desktop;
 mod desktop_panel;
 mod dock;
+mod field;
 mod group_name;
 mod guide;
 mod icon;

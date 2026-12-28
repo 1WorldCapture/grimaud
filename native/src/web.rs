@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{self, Input, InputEvent, InputState},
+    input::{self, InputEvent, InputState},
     notification::Notification,
     v_flex,
 };
@@ -18,6 +18,7 @@ use gpui_kit::*;
 use gpui_web::{DialogKind, Disposition, FileChooser, JsDialog, Profile, WebView, WebViewEvent};
 
 use crate::agent::Rules;
+use crate::field;
 use crate::icon;
 use crate::page_fit::{Fits, MEASURE, Measured};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
@@ -526,7 +527,7 @@ impl WebPanel {
 
     // ---- 画面 ----
 
-    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let page = self.page().read(cx);
         let (back, forward, loading) = (page.can_go_back(), page.can_go_forward(), page.is_loading());
@@ -572,7 +573,7 @@ impl WebPanel {
                 button("reload", "icons/rotate-cw.svg", "刷新", Command::Reload)
             })
             .child(button("home", "icons/house.svg", "首页", Command::Home))
-            .child(div().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).child(Input::new(&self.address).small()))
+            .child(div().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).child(field::input(&self.address, |input| input.small(), window, cx)))
     }
 
     fn notice_view(&self, cx: &App) -> impl IntoElement {
@@ -683,7 +684,7 @@ impl WebPanel {
 }
 
 impl Render for WebPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.page().clone();
         let engine_error = page.read(cx).error().map(str::to_string);
         let failure = self.failure(cx).filter(|_| self.popup.is_none());
@@ -715,7 +716,7 @@ impl Render for WebPanel {
                     .child(div().flex_1().min_h_0().child(content)),
             )
             .when(self.notice.is_some() && !self.reveal.is_open(), |this| this.child(self.notice_view(cx)))
-            .when(self.reveal.is_open(), |this| this.child(self.bar(cx)))
+            .when(self.reveal.is_open(), |this| this.child(self.bar(window, cx)))
     }
 }
 

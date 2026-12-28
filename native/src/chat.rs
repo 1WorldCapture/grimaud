@@ -6,7 +6,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
     notification::Notification,
     spinner::Spinner,
     text::TextView,
@@ -16,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::agent::{Agent, Ask, Item};
+use crate::field;
 use crate::policy::parse_web_url;
 use crate::shell::{Shell, drag_area};
 use crate::theme::app_tile;
@@ -292,7 +293,7 @@ impl Chat {
         v_flex().w_full().flex_shrink_0().when(self.shell.is_some(), |this| this.max_w(px(HOME_WIDTH)).mx_auto())
     }
 
-    fn composer_view(&self, running: bool, asking: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn composer_view(&self, running: bool, asking: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let empty = self.composer.read(cx).value().trim().is_empty();
         let button = if running {
@@ -316,7 +317,7 @@ impl Chat {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .p_1()
-                .child(Textarea::new(&self.composer).appearance(false))
+                .child(field::textarea(&self.composer, |input| input.appearance(false), window, cx))
                 .child(
                     h_flex()
                         .justify_between()
@@ -345,7 +346,7 @@ fn reply(id: impl Into<ElementId>, text: String) -> impl IntoElement {
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let agent = self.agent.read(cx);
         let running = agent.is_running();
@@ -373,6 +374,6 @@ impl Render for Chat {
                 )
             })
             .when_some(ask.as_ref(), |this, ask| this.child(self.column().child(self.ask(ask, cx))))
-            .child(self.column().child(self.composer_view(running, ask.is_some(), cx)))
+            .child(self.column().child(self.composer_view(running, ask.is_some(), window, cx)))
     }
 }

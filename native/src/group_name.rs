@@ -3,10 +3,12 @@
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     v_flex,
 };
 use gpui_kit::*;
+
+use crate::field;
 
 pub struct Named(pub String);
 
@@ -42,8 +44,8 @@ impl GroupName {
 }
 
 impl Render for GroupName {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().gap_4().child(Input::new(&self.name)).child(
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().gap_4().child(field::input(&self.name, |input| input, window, cx)).child(
             h_flex()
                 .justify_end()
                 .child(Button::new("name").primary().label("完成").on_click(cx.listener(|this, _, _, cx| this.submit(cx)))),
