@@ -1,75 +1,67 @@
 # Grimaud
 
-把现有的应用放进同一个工作台，每个应用配一个常驻 agent。左边是应用，中间和 agent 对话，右边是应用本身。
+Grimaud 是一个 macOS 工作台，能把常用网站和已安装的 Mac 软件放在同一个窗口里。左侧切换应用，中间和当前应用的助手对话，右侧显示助手正在操作的网页或桌面窗口。每个应用分别保存对话、记忆和操作步骤。
 
-现在是验证原型，只支持 Mac。
+**第一次使用时，先在主对话里添加应用，再打开应用让它的助手做事。** 例如，在主对话里说「帮我添加 GitHub」，打开返回的卡片并登录，然后在 GitHub 的对话栏里说「帮我总结这个仓库最近合并的三个 PR」。
 
-## 运行
+## 在 Mac 上运行原生版
 
-```bash
-npm install
+已有 Grimaud.app 的用户可以直接打开应用，跳到[首次设置](#首次设置)。从源码构建时，需要安装 Xcode 及其命令行工具、Rust 和 Cargo、CMake、Ninja，并在钥匙串里准备好 Apple Development 签名证书。
+
+在仓库根目录运行以下命令。
+
+```sh
+cd native
+./pack.sh
+open dist/Grimaud.app
+```
+
+第一次构建会下载 Chromium。脚本默认选取钥匙串中的第一张 Apple Development 证书。如果有多张证书，更新已有安装时请通过 `SIGN_IDENTITY` 指定原来的签名身份。保留相同的应用标识和签名有助于延续登录状态与系统授权。
+
+Apple 芯片 Mac 默认支持 H.264 和 AAC，直接打包即可播放 X 等网站的常见视频。Intel Mac 默认使用官方 CEF。第三方解码包的来源、校验、分发注意事项和关闭方式见[原生版说明](native/README.md)。
+
+## 首次设置
+
+1. **连接模型。** 点击「先设置模型」或按 `⌘,`，填入模型服务的 Base URL 和 API key，点击「连接并拉取模型」。服务需兼容 OpenAI Chat Completions 或 Anthropic Messages。选择支持工具调用的模型，按实际能力勾选「这个模型能看图」，然后点击「试用并保存」。试用会向服务发送请求。
+2. **添加应用。** 在主对话里说「添加 Google 日历」或「添加我 Mac 上的文本编辑」。如果同一个产品既有网页又有 Mac 软件，说明想用哪一种。内部网站可以直接给出网址。
+3. **进入应用。** 点击卡片或左侧图标。在右侧网页自行完成登录。使用桌面软件时，按照窗口提示给 Grimaud 开启「辅助功能」和「屏幕录制」权限。
+4. **交代任务。** 在当前应用的对话栏里说明目标。可以先让助手读取当前页或总结窗口内容，再决定是否修改。
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 回到主对话，继续添加应用 | 按 `⌘N` |
+| 查看或修改当前网址 | 按 `⌘L`，或把指针停在网页顶部 |
+| 刷新网页、返回上一页 | 按 `⌘R`、`⌘[` |
+| 收起或展开对话栏 | 按 `⌘\` |
+| 从工作台移除应用 | 右键点击应用图标，选择「删除」 |
+
+删除应用会同时删除它的对话、记忆和技能。网页的登录状态会保留，已安装的 Mac 软件也会保留。如果想退出网站账号，请先在网站内退出登录。
+
+## 助手能看到什么
+
+- **网页。** 你和助手使用同一个页面。网页应用共用浏览器数据，相关网站可以沿用登录状态。助手默认能访问应用所在的主机及其子域名。助手主动打开其他主机时会请求许可，批准后会记住该主机。你在地址栏中自行打开的网站也可以交给助手操作。
+- **桌面窗口。** 系统授权之外，助手在每次启动 Grimaud 后首次操作某个软件时还会征求同意。它能看到窗口标题，查看或操作面板以外的窗口需要单独确认。
+- **模型服务。** 对话、工具读取的内容和按需截取的画面可能发给你选择的模型服务。原生版将 API key 存在系统钥匙串中，应用数据保存在 `~/Library/Application Support/com.grimaud.desktop/`。
+- **重要操作。** 助手收到的指令要求它在发送消息、付款、删除或公开发布前先确认。这些操作没有统一的代码拦截。处理重要文稿时请保留备份，并核对提交内容。
+
+## 开发与测试
+
+仓库中有两套独立实现。本文上面的打包命令生成原生版。仓库根目录的 npm 命令用于 Electron 原型，两者的应用标识和数据目录不同。
+
+| 实现 | 代码入口 | 构建与验证 |
+| --- | --- | --- |
+| macOS 原生版 | [native/](native/) · Rust、GPUI、CEF | [原生版打包和集成测试](native/README.md) |
+| Electron 原型 | [src/](src/) · TypeScript、React、Electron | 在仓库根目录运行下面的命令 |
+
+开发 Electron 原型需要 Node.js 22.19 或更高版本。
+
+```sh
+npm ci
+npm run typecheck
+npm test
 npm run dev
 ```
 
-需要 Node.js 22.19 以上。第一次使用点左下角“设置”，填 base URL 和 API key，连通后会拉取模型列表，选一个作为所有应用共用的默认模型。支持兼容 OpenAI 或 Anthropic 接口的服务，包括本机的 Ollama、LM Studio 等。模型要支持工具调用。只看网页和窗口画面不需要设置。
+验证 Electron 的网页操作可用 `npm run test:e2e web`。测试桌面软件前先用 `npm run pack` 打包，让 macOS 将权限授予应用本身。开发外壳 `npm run pack:dev` 会从仓库的 `out/` 加载代码，只适合在可信的开发环境中使用。
 
-用桌面软件要给两项系统授权：辅助功能、屏幕录制。请先打包再用，这样权限只给 Grimaud 自己：
-
-```bash
-npm run pack
-open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
-```
-
-用 `npm run dev` 启动时，macOS 会把权限算在启动它的终端名下，范围太大。
-
-在右侧面板点“去授权”，会打开系统设置和一个悬浮窗，把里面的 Grimaud 图标拖进列表就行。打包用的是本机临时签名，重新打包后要重新授权。
-
-开发时用 `npm run pack:dev`：打出来的只是外壳，代码从仓库的 `out/` 加载，之后改代码只要 `npm run build`，不用重新授权。能改这个仓库的程序也就能用到 Grimaud 的系统权限，所以只用于开发。
-
-## 怎么工作
-
-- **网页**：Electron 内嵌的 Chromium（`src/main/web-views.ts`）。所有应用共用一个 profile，登录一次处处可用。agent 干活时才通过 Chrome 调试接口连上页面（`src/main/browser-toolset.ts`）。
-- **桌面软件**：[Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 在后台点击和输入（`src/main/desktop.ts`），画面用 Chromium 的窗口捕获投进面板（`src/renderer/src/DesktopPanel.tsx`）。Cua Driver 的使用数据上报已关掉。
-- **agent**：每个应用一个（`src/main/agent.ts`），用 [Pi](https://github.com/earendil-works/pi) 的 SDK 跑循环、重试、保存和压缩对话。Pi 自带的命令行和文件工具全部关掉，只给我们自己的工具。对话、记忆和技能存在本机的 `~/Library/Application Support/Grimaud/apps/<应用>/`，页面内容会发给你设置的模型服务。
-- **模型**：`src/main/models.ts`。先按 OpenAI 格式拉模型列表，不行再按 Anthropic 格式；保存前会真的发一句话试用。
-- **授权悬浮窗**：`src/main/permission-guide.ts`。
-
-## 网页面板
-
-网页应用不当浏览器用，地址栏平时藏着（`src/main/web-bar.ts`）。光标在网页最顶端停约半秒，或按 Cmd+L，它会浮在网页上面。后退、前进、刷新、缩放在“网页”菜单里，都有快捷键。网页跳到别的网站时，顶端会亮几秒当前域名；打不开时面板里直接给重试。
-
-## 安全
-
-- agent 默认只能操作自己应用的网站，去别的网站要先问。点链接和跳转也会被拦。
-- 操作桌面软件前要用户允许，允许在退出前有效。
-- agent 只能读取和操作面板里显示的那个窗口，看同一软件的别的窗口要逐个问用户。窗口标题列表它能直接看到。
-- 发消息、付款、删除这类操作，靠提示词要求 agent 先确认，**没有代码层面的强制拦截**。
-- API key 用系统钥匙串加密，只发给它对应的服务，换了地址要重新填。
-- 后台操作失败时不会自动改成前台操作。
-- 登录状态（cookie）存在 `~/Library/Application Support/Grimaud`，重启、改代码、重新打包都不会丢。它**没有加密**，这台电脑上以你的身份运行的程序都能读到。正式发布、有固定签名后应该打开 Electron 的 cookie 加密。
-- 所有自动测试都用单独的临时数据目录，不碰你的登录。
-
-## 已知限制
-
-- Google 登录用真实账号试过：Gmail 能登录（不能用通行密钥），日历沿用同一份登录。隔多久会过期还不知道。
-- 网页比面板稍宽时会自动缩小，最小到 70%；更宽的网页保持原样，要横向滚动。
-- 桌面软件只在 Mac 上用 TextEdit 验证过：窗口画面、后台写入、用菜单存盘、不抢焦点、按坐标点击。别的软件没试过。
-- 第一次在后台存盘时，macOS 会问要不要允许 Grimaud 控制那个软件。
-- 真实模型只试过一个 DeepSeek 模型，做了两件小事：改网页表单、改 TextEdit 文稿。
-- 每个网页应用只有一个标签页。登录弹窗能用，但 agent 看不到弹窗里的内容。
-- agent 读不到跨域 iframe 的结构，只能看截图按坐标点。
-- 不支持通行密钥和 USB 安全密钥，网站要用密码等方式登录。支持通行密钥需要付费的 Apple 开发者账号，并向 Apple 申请浏览器专用授权。
-- 窗口最小化后没有画面。
-- 模型改长文稿时可能误删内容，目前只靠提示词约束，没有代码层面的拦截。重要文稿先留备份。
-- 直接在投射的画面里点击和打字还没做，要点“切到原窗口”。
-
-## 测试
-
-```bash
-npm run typecheck
-npm test                          # 单元测试
-npm run test:e2e web              # 网页；模型回复是假的，其余都是真的
-npm run pack:dev && node test/e2e/run.mjs desktop   # 桌面软件，只能在 Mac 上跑，会短暂打开 TextEdit 和 Finder
-node test/e2e/run.mjs repack      # 重新打包后登录还在；用单独的临时包，不影响正在用的 Grimaud.app
-node test/e2e/run.mjs real        # 用你在 Grimaud 里填好的真实模型，会花一点额度
-```
+Electron 原型使用 `~/Library/Application Support/Grimaud/` 保存数据，请按未加密的敏感数据保护该目录。可运行 `node test/e2e/run.mjs repack` 检查重新打包后的登录保留和 Cookie 存储情况。原型的 `real` 测试使用已配置的真实模型，会产生模型请求和相应费用。
