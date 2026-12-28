@@ -8,7 +8,7 @@
 
 ## 打包和运行（只支持 Mac）
 
-需要 Rust、cmake、ninja、Xcode。第一次会下载约 500MB 的 Chromium。
+需要 Rust、cmake、ninja、Xcode。第一次会下载约 500MB 的 Chromium。国内的 crates 镜像可能还没同步到需要的版本，可以单独设一个 `CARGO_HOME` 走官方源。
 
 ```bash
 ./pack.sh 0.0.1 dist

@@ -25,15 +25,21 @@ async function step(name, run) {
   }
 }
 
+let app;
 const open = (bundle, path) => openSpike(bundle, { data, apps: [["测试", `${site.base}${path}`]], background: true });
+/** 刚打开时网址已经填好、还没开始加载，所以要问网页自己 */
 const loaded = (app, path) =>
-  until(async () => { const s = await app.send("status"); return !s.loading && s.url?.endsWith(path) && s; }, `打开 ${path}`);
+  until(async () => {
+    const ready = await app.send(`eval location.pathname === '${path}' && document.readyState === 'complete'`);
+    const s = await app.send("status");
+    return ready === true && !s.loading && s;
+  }, `打开 ${path}`);
 /** 打开 /home 时网站收到的 cookie */
 const visit = async (bundle) => {
   const from = site.seen.length;
-  const app = await open(bundle, "/home");
+  app = await open(bundle, "/home"); // 马上记下来，后面失败了也能关掉它
   await loaded(app, "/home");
-  return { app, cookies: site.seen.slice(from).find((item) => item.path === "/home").cookies };
+  return { cookies: site.seen.slice(from).find((item) => item.path === "/home").cookies };
 };
 const STORE = `(async () => { localStorage.setItem('k','v'); await new Promise((ok, no) => { const r = indexedDB.open('d', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onerror = no;
@@ -42,16 +48,19 @@ const LOAD = `(async () => [localStorage.getItem('k'), await new Promise((ok, no
   r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onerror = no;
   r.onsuccess = () => { const q = r.result.transaction('s').objectStore('s').get('k'); q.onsuccess = () => ok(q.result ?? null); }; })])()`;
 
-let app = await open(first, "/login");
+app = await open(first, "/login");
 try {
   await step("Chromium 能启动并显示网页", async () => {
     const status = await loaded(app, "/login");
     return `Chromium ${status.chromium}，UA ${site.seen.at(-1).agent}`;
   });
   await step("网页进程和 GPU 进程都在沙盒里", async () => {
-    const processes = probe("sandbox", ...tree(app.pid).slice(1));
-    for (const kind of ["Renderer", "GPU"]) {
-      const found = processes.filter(({ name }) => name.includes(`(${kind})`));
+    // 按启动参数认进程：新版 Chromium 的 GPU 进程用的是不带 (GPU) 的通用 Helper
+    const pids = tree(app.pid).slice(1);
+    const kindOf = (pid) => /--type=([\w-]+)/.exec(execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }))?.[1];
+    const processes = probe("sandbox", ...pids).map(({ sandboxed }, index) => ({ name: kindOf(pids[index]), sandboxed }));
+    for (const kind of ["renderer", "gpu-process"]) {
+      const found = processes.filter(({ name }) => name === kind);
       assert.ok(found.length, `找到 ${kind} 进程`);
       assert.ok(found.every(({ sandboxed }) => sandboxed), `${kind} 进程不在沙盒里`);
     }
@@ -102,6 +111,7 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
     await step(`中文输入：${where}`, async () => {
       await app.send("focus page");
       await app.send(`eval (document.getElementById('${focus}').focus(), log.length = 0, true)`);
+      await sleep(200); // 焦点要等下一帧才生效
       for (const text of ["n", "ni", "ni h", "ni hao"]) { await app.send(`mark ${text}`); await sleep(40); }
       await until(async () => (await app.send(`eval ${read}`)).trim() === "ni hao", "拼音显示在光标处", 3000);
       await app.send("commit 你好");
@@ -115,6 +125,7 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
   }
   await step("中文输入：原生对话框", async () => {
     await app.send("focus composer");
+    await sleep(200); // 焦点要等下一帧才生效
     await app.send("mark ni hao");
     await until(async () => (await app.send("status")).composer === "ni hao", "拼音显示", 3000);
     await app.send("commit 你好");
@@ -129,7 +140,6 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
     await app.send(`eval ${STORE.replaceAll("\n", " ")}`);
     await app.quit();
     const next = await visit(first);
-    app = next.app;
     assert.match(next.cookies, /user=demo/, `cookie：${next.cookies}`);
     assert.deepEqual(await app.send(`eval ${LOAD.replaceAll("\n", " ")}`), ["v", "v"], "localStorage 和 IndexedDB");
     return /session=now/.test(next.cookies) ? "连“关闭浏览器就失效”的 cookie 也保留了" : "长期 cookie 保留，会话 cookie 没保留";
@@ -139,7 +149,6 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
     const hash = (bundle) => /CDHash=(\w+)/.exec(execFileSync("sh", ["-c", 'codesign -dvvv "$1" 2>&1', "sh", bundle], { encoding: "utf8" }))?.[1];
     assert.ok(hash(first) && hash(second) && hash(first) !== hash(second), "两个包签名不同");
     const next = await visit(second);
-    app = next.app;
     assert.match(next.cookies, /user=demo/);
     assert.deepEqual(await app.send(`eval ${LOAD.replaceAll("\n", " ")}`), ["v", "v"]);
   });
@@ -149,7 +158,6 @@ for w in CGWindowListCopyWindowInfo([.optionAll], 0) as! [[String: Any]] where w
     process.kill(app.pid, "SIGKILL");
     await sleep(2500);
     const next = await visit(second);
-    app = next.app;
     assert.match(next.cookies, /user=demo/);
   });
 } finally {

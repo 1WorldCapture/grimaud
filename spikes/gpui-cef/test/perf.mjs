@@ -10,7 +10,7 @@ import { alive, here, openSpike, probe, sleep, startSite, tree, until } from "./
 const [spike, electron] = process.argv.slice(2).map((path) => resolve(path));
 const RUNS = Number(process.env.RUNS ?? 7);
 const REAL_PAGES = [
-  ["维基", "https://zh.wikipedia.org/wiki/三个火枪手"],
+  ["Apple", "https://developer.apple.com/cn/"],
   ["GitHub", "https://github.com/zed-industries/zed"],
   ["MDN", "https://developer.mozilla.org/zh-CN/docs/Web/JavaScript"],
 ];
@@ -23,16 +23,30 @@ const freshDir = async () => {
   return path;
 };
 
+/** 测试打开的主进程。中途出错时只关这些，不碰用户自己开着的 */
+const opened = new Set();
+const track = (app) => {
+  opened.add(app.pid);
+  return app;
+};
+
 const kinds = {
   GPUI: async (data, apps) => {
-    const app = await openSpike(spike, { data, apps });
-    return { ...app, select: (index) => app.send(`select ${index}`) };
+    const app = track(await openSpike(spike, { data, apps }));
+    return {
+      ...app,
+      select: (index) => app.send(`select ${index}`),
+      quit: async () => {
+        await app.quit();
+        opened.delete(app.pid);
+      },
+    };
   },
   Electron: async (data, apps) => {
     const list = apps.map(([name, url], index) => ({ kind: "web", id: `app-${index}`, name, url, allowedHosts: [] }));
     await writeFile(join(data, "apps.json"), JSON.stringify(list));
     const port = 19_900 + Math.floor(Math.random() * 90);
-    const launched = probe("launch", electron, "-n", "--env", `GRIMAUD_DATA_DIR=${data}`, "-a", electron, "--args", `--remote-debugging-port=${port}`);
+    const launched = track(probe("launch", electron, "-n", "--env", `GRIMAUD_DATA_DIR=${data}`, "-a", electron, "--args", `--remote-debugging-port=${port}`));
     const evaluate = async (expression) => {
       const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const socket = new WebSocket(pages.find((page) => page.url.endsWith("/index.html")).webSocketDebuggerUrl);
@@ -48,6 +62,7 @@ const kinds = {
       quit: async () => {
         await evaluate("window.close()");
         await until(() => !alive(launched.pid), "Electron 版退出", 10_000);
+        opened.delete(launched.pid);
       },
     };
   },
@@ -114,6 +129,7 @@ try {
   await writeFile(join(here, "../results/perf.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } finally {
+  for (const pid of opened) if (alive(pid)) process.kill(pid);
   site.close();
   for (const path of temporary) await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => {});
 }

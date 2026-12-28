@@ -112,8 +112,10 @@ export async function control(port) {
     for (const line of lines) waiting.shift()?.resolve(JSON.parse(line));
   });
   socket.on("error", () => {});
-  socket.on("close", () => waiting.splice(0).forEach(({ reject }) => reject(new Error("小样退出了"))));
+  let closed = false;
+  socket.on("close", () => { closed = true; waiting.splice(0).forEach(({ reject }) => reject(new Error("小样退出了"))); });
   const send = async (line) => {
+    if (closed) throw new Error("小样退出了");
     const answer = await new Promise((resolve, reject) => { waiting.push({ resolve, reject }); socket.write(`${line}\n`); });
     if ("error" in answer) throw new Error(`${line}：${answer.error}`);
     return answer.ok;

@@ -1,0 +1,36 @@
+diff --git a/src/webview.rs b/src/webview.rs
+index 46b2399..62abef8 100644
+--- a/src/webview.rs
++++ b/src/webview.rs
+@@ -498,6 +498,13 @@ impl Render for WebView {
+     }
+ }
+ 
++/// `CefRange::InvalidRange()`: replace nothing. The range is not optional: given
++/// a null one, CEF silently drops the whole call.
++const NO_REPLACEMENT: cef::Range = cef::Range {
++    from: u32::MAX,
++    to: u32::MAX,
++};
++
+ impl EntityInputHandler for WebView {
+     fn text_for_range(
+         &mut self,
+@@ -555,7 +562,7 @@ impl EntityInputHandler for WebView {
+         let composing = self.page.borrow_mut().ime.composing.take();
+         if composing.is_some() {
+             if let Some(host) = self.host() {
+-                host.ime_commit_text(Some(&text.into()), None, 0);
++                host.ime_commit_text(Some(&text.into()), Some(&NO_REPLACEMENT), 0);
+             }
+         } else {
+             self.type_text(text);
+@@ -596,7 +603,7 @@ impl EntityInputHandler for WebView {
+         host.ime_set_composition(
+             Some(&new_text.into()),
+             Some(&[underline]),
+-            None,
++            Some(&NO_REPLACEMENT),
+             Some(&selection),
+         );
+     }

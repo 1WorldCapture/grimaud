@@ -1,13 +1,15 @@
 #!/bin/sh
-# 取 gpui-web 的固定版本，打上我们的补丁：打开 Chromium 沙盒（上游写死为关闭）
+# 取 gpui-web 的固定版本，打上 patches/ 里的补丁：
+# - sandbox：打开 Chromium 沙盒（上游写死为关闭）
+# - ime：修好网页里的中文输入（上游少传一个参数，CEF 会直接忽略）
 set -eu
 cd "$(dirname "$0")"
 revision=246009e
 target=vendor/gpui-web
-stamp="$revision $(git hash-object patches/gpui-web-sandbox.patch)"
+stamp="$revision $(cat patches/*.patch | git hash-object --stdin)"
 [ "$(cat "$target/.stamp" 2>/dev/null)" = "$stamp" ] && exit 0
 rm -rf "$target"
 git clone --quiet https://github.com/uxsoft/gpui-web "$target"
 git -C "$target" checkout --quiet "$revision"
-git -C "$target" apply ../../patches/gpui-web-sandbox.patch
+for patch in patches/*.patch; do git -C "$target" apply "../../$patch"; done
 echo "$stamp" > "$target/.stamp"
