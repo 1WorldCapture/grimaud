@@ -215,7 +215,11 @@ impl Shell {
             let icon = self.icons.get(id).cloned();
             let chat = cx.new(|cx| Chat::new(app.name.clone(), icon, agent.clone(), window, cx));
             let on_chat = cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
-                ChatEvent::Remove => this.confirm_remove(window, cx),
+                ChatEvent::Remove => {
+                    if let Some(id) = this.selected.clone() {
+                        this.confirm_remove(&id, window, cx);
+                    }
+                }
                 ChatEvent::Collapse => this.toggle_chat(cx),
             });
             let on_agent = cx.subscribe_in(&agent, window, move |this, _, event, window, cx| match event {
@@ -282,13 +286,20 @@ impl Shell {
         }
     }
 
-    fn confirm_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(app) = self.selected().cloned() else { return };
+    fn confirm_remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(app) = self.store.get(id).cloned() else { return };
+        if self.agent(id, cx).is_some_and(Agent::is_running) {
+            return self.report("没能删除", anyhow::anyhow!("请先停止当前任务"), window, cx);
+        }
+        let detail = match &app.surface {
+            Surface::Web { .. } => "它的对话、记忆和技能会一起删除，登录状态会保留。",
+            Surface::Desktop(_) => "它的对话、记忆和技能会一起删除。Mac 上的软件还在，不会卸载。",
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("移除「{}」？", app.name),
-            Some("它的对话、记忆和技能会一起删除，登录状态会保留。"),
-            &["移除", "取消"],
+            &format!("从 Grimaud 删除「{}」？", app.name),
+            Some(detail),
+            &["删除", "取消"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -302,10 +313,10 @@ impl Shell {
     pub fn remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // 确认框开着的时候 agent 可能又开始工作了
         if self.agent(id, cx).is_some_and(Agent::is_running) {
-            return self.report("没能移除", anyhow::anyhow!("请先停止当前任务"), window, cx);
+            return self.report("没能删除", anyhow::anyhow!("请先停止当前任务"), window, cx);
         }
         if let Err(error) = self.store.remove(id) {
-            return self.report("没能移除", error, window, cx);
+            return self.report("没能删除", error, window, cx);
         }
         if let Some(panel) = self.panels.remove(id) {
             close(&panel, cx);

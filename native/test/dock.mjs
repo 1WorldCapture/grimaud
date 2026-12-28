@@ -98,6 +98,34 @@ try {
   await drag(TOP + 22 + 4 + SLOT / 2, TOP + 22 + 3 * (4 + SLOT) + GAP + SLOT * 0.9);
   assert.equal(await shape(), "[b c] d a");
   console.log("✓ 从组里拖出来");
+
+  // 右键菜单：打开、删除。d 在组的下面
+  const names = async () => (await status()).apps.map(({ id }) => id).join(" ");
+  const menu = async (at, downs) => {
+    await app.send(`rightclick 36 ${at}`);
+    await sleep(300);
+    for (let i = 0; i < downs; i++) await app.send("key down");
+    await app.send("key enter");
+  };
+  const d = TOP + 22 + 2 * (4 + SLOT) + GAP + SLOT / 2;
+  await menu(d, 1);
+  await until(async () => (await status()).selected === "一个名字特别长的应用", "右键菜单里的打开", 3000);
+  // Mac 上删除前弹的是系统的确认框，这里点不到
+  if (process.platform !== "darwin") {
+    const [width, height] = (await status()).size;
+    const answer = async (at) => { await sleep(300); await app.send(`click ${width / 2} ${height / 2 + at}`); };
+    const [remove, cancel] = [13, 38]; // 确认框在窗口正中，两个按钮上下排
+    await menu(d, 2);
+    await answer(cancel);
+    await sleep(300);
+    assert.equal(await names(), "a b c d", "取消就不删");
+    // 组里的第一个，没有选中
+    await menu(TOP + 22 + 4 + SLOT / 2, 2);
+    await answer(remove);
+    await until(async () => (await names()) === "a c d", "确认后删除", 3000);
+    assert.equal((await status()).selected, "一个名字特别长的应用", "正开着的应用不变");
+  }
+  console.log("✓ 右键菜单能打开和删除应用");
 } finally {
   await app.quit().catch(() => {});
   await rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {});

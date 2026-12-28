@@ -82,6 +82,19 @@ fn place(target: &str, at: f32, can_join: bool) -> Place {
     }
 }
 
+/// 右键菜单里的一项，对 `id` 这个应用或组做一件事
+fn menu_item(
+    label: &'static str,
+    shell: &WeakEntity<Shell>,
+    id: &str,
+    run: fn(&mut Shell, &str, &mut Window, &mut Context<Shell>),
+) -> PopupMenuItem {
+    let (shell, id) = (shell.clone(), id.to_string());
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        shell.update(cx, |shell, cx| run(shell, &id, window, cx)).ok();
+    })
+}
+
 impl Shell {
     pub(super) fn load_icon(&mut self, id: &str) {
         if let Some(png) = self.store.icon(id) {
@@ -277,12 +290,19 @@ impl Shell {
             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
     }
 
-    fn app_slot(&self, id: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn app_slot(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app = self.store.get(id)?;
         let tile = app_tile(&app.name, self.icons.get(id).cloned(), ICON);
         let view = self.labeled(id, &app.name, tile, &[id.to_string()], self.selected.as_deref() == Some(id), cx);
         let target = id.to_string();
-        Some(self.slot(id, view, cx).on_click(cx.listener(move |this, _, window, cx| this.select(&target, window, cx))))
+        let slot = self.slot(id, view, cx).on_click(cx.listener(move |this, _, window, cx| this.select(&target, window, cx)));
+        let (shell, id) = (cx.weak_entity(), id.to_string());
+        let menu = slot.context_menu(move |menu, _, _| {
+            menu.item(menu_item("打开", &shell, &id, |shell, id, window, cx| shell.select(id, window, cx)))
+                .separator()
+                .item(menu_item("删除", &shell, &id, |shell, id, window, cx| shell.confirm_remove(id, window, cx)))
+        });
+        Some(menu.into_any_element())
     }
 
     fn group_slot(&self, group: &Group, cx: &mut Context<Self>) -> AnyElement {
@@ -323,20 +343,17 @@ impl Shell {
         }));
         let shell = cx.weak_entity();
         let header = header.context_menu(move |menu, _, _| {
-            let action = |run: fn(&mut Shell, &str, &mut Window, &mut Context<Shell>)| {
-                let (shell, id) = (shell.clone(), id.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    shell.update(cx, |shell, cx| run(shell, &id, window, cx)).ok();
-                }
-            };
-            menu.item(PopupMenuItem::new("重命名").on_click(action(|shell, id, window, cx| shell.name_group(id, window, cx)))).item(
-                PopupMenuItem::new("解散这个组").on_click(action(|shell, id, window, cx| {
+            menu.item(menu_item("重命名", &shell, &id, |shell, id, window, cx| shell.name_group(id, window, cx))).item(menu_item(
+                "解散这个组",
+                &shell,
+                &id,
+                |shell, id, window, cx| {
                     if let Err(error) = shell.store.dissolve_group(id) {
                         shell.report("没能保存应用的排列", error, window, cx);
                     }
                     cx.notify();
-                })),
-            )
+                },
+            ))
         });
         if !group.open {
             return header.into_any_element();
@@ -361,7 +378,7 @@ impl Shell {
             .items()
             .iter()
             .filter_map(|item| match item {
-                Item::App(id) => self.app_slot(id, cx).map(IntoElement::into_any_element),
+                Item::App(id) => self.app_slot(id, cx),
                 Item::Group(group) => Some(self.group_slot(group, cx)),
             })
             .collect();

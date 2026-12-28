@@ -155,7 +155,7 @@ impl Chat {
             )
             // 主对话不能移除，也不用给应用腾地方
             .when(self.shell.is_none(), |this| this.child(
-                button("remove", "icons/trash.svg", "移除这个应用")
+                button("remove", "icons/trash.svg", "删除这个应用")
                     .disabled(running)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Remove))),
             ).child(
@@ -242,7 +242,7 @@ impl Chat {
             Some((shell.clone(), app.name.clone(), shell.read(cx).icon(id)))
         });
         let Some((shell, name, icon)) = found else {
-            return div().text_size(px(12.)).text_color(theme.muted_foreground).child("这个应用已经移除").into_any_element();
+            return div().text_size(px(12.)).text_color(theme.muted_foreground).child("这个应用已经删除").into_any_element();
         };
         let id = id.to_string();
         h_flex()

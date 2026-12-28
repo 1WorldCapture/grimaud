@@ -161,11 +161,12 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let (position, pressed) = (point()?, (command == "drag").then_some(MouseButton::Left));
             window.update(cx, |_, window, cx| mouse_move(position, pressed, window, cx)).map_err(fail)?;
         }
-        "down" | "up" | "click" => {
+        "down" | "up" | "click" | "rightclick" => {
             let position = point()?;
             window
                 .update(cx, |_, window, cx| {
-                    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
+                    let button = if command == "rightclick" { MouseButton::Right } else { MouseButton::Left };
+                    let (modifiers, click_count) = (Modifiers::default(), 1);
                     if command != "up" {
                         mouse_move(position, None, window, cx);
                         let event = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
