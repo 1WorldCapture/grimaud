@@ -33,9 +33,9 @@ test/perf.mjs 第一轮的“三页 CPU 36% 对 1.6%”作废：当时没确认�
 
 ## 没做完：Chromium 直接画进窗口（patches/gpui-web-windowed.patch）
 
-设 `GPUI_WEB_MODE=windowed` 启用，默认不启用。**只做过类型检查，从来没有运行过。** 思路是把 Chromium 自己的视图放在 GPUI 视图下面，和 gpui-web 在 Windows 上的做法一样，不再复制画面。
+设 `GPUI_WEB_MODE=windowed` 启用，默认不启用。**在 Mac 上编译通过（包在 dist/e 和 dist/f），但从来没有运行过。** 思路是把 Chromium 自己的视图放在 GPUI 视图下面，和 gpui-web 在 Windows 上的做法一样，不再复制画面。
 
 接着做的步骤：
-1. 编译两个版本的包，用 `node test/guard.mjs` 演习，确认有人用电脑时测试会停（只在 Linux 上用代码测过）。
+1. 用 `node test/guard.mjs` 演习，确认真的有人用电脑时测试会停（代码测试已通过，真人操作还没验证；演习超过 1 小时要重开）。
 2. `GPUI_WEB_MODE=windowed node test/check.mjs …`，重点看中文输入、Command + L、网页弹窗关闭时会不会连应用窗口一起关掉。
 3. `node test/compare.mjs …`，里面已经有“GPUI 直接显示”这一组。
