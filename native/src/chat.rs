@@ -161,7 +161,7 @@ impl Chat {
                 div()
                     .w_full()
                     .text_color(cx.theme().muted_foreground)
-                    .child("我可以帮你操作这个应用，告诉我要做什么就行。"),
+                    .child("我可以帮你操作这个应用。"),
             )
     }
 
