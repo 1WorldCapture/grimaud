@@ -132,7 +132,12 @@ export async function run(shots) {
     clearInterval(watch);
     if (shots) {
       await ui.screenshot({ path: `${shots}/desktop.png` });
-      sh("screencapture", "-x", `${shots}/desktop-screen.png`);
+      // 终端自己没有屏幕录制权限时拍不到全屏，不影响测试
+      try {
+        sh("screencapture", "-x", `${shots}/desktop-screen.png`);
+      } catch {
+        console.log("没拍到全屏截图");
+      }
     }
     console.log("操作期间在最前面的应用：", [...fronts]);
     model.check();
