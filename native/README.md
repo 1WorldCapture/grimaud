@@ -28,3 +28,4 @@ node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 
 - 应用标识 `com.grimaud.desktop` 和数据目录同名。改了用户就要重新登录、重新授权
 - 签名要用固定的证书。登录信息的密钥存在钥匙串里，只有同一个团队签名的 Grimaud 才能不问用户直接读
+- 登录信息的密钥是钥匙串里的“Grimaud Login Storage”。Chromium 把条目名写死成“Chromium Safe Storage”，会和别的 Chromium 类程序共用，所以打包时在 Chromium 的程序文件里换成我们自己的名字（`src/bin/bundle.rs`）。删掉这一项，新版里的登录就会失效
