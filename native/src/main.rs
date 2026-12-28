@@ -138,8 +138,16 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     );
     bind(cx);
 
+    let screen = current_screen().and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+    // 打开就铺满屏幕，留出菜单栏和程序坞。直接给出大小，不用系统的缩放，免得先小后大跳一下。
+    // 自动测试在后台开，用固定的大小
+    let bounds = match &screen {
+        Some(screen) if !options.background => screen.visible_bounds(),
+        _ => Bounds::centered(None, size(px(1440.), px(900.)), cx),
+    };
     let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: screen.map(|screen| screen.id()),
         window_min_size: Some(size(px(900.), px(560.))),
         window_background: gpui_web::window_background(),
         focus: !options.background,
@@ -181,6 +189,23 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         cx.activate(true);
     }
     Ok(())
+}
+
+/// 接了几个屏幕时，用户正在用的那个
+#[cfg(target_os = "macos")]
+fn current_screen() -> Option<DisplayId> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::{NSNumber, ns_string};
+
+    let screen = NSScreen::mainScreen(MainThreadMarker::new()?)?;
+    let number = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"))?;
+    Some(DisplayId::new(number.downcast_ref::<NSNumber>()?.unsignedIntValue().into()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn current_screen() -> Option<DisplayId> {
+    None
 }
 
 /// 例如应用列表的文件坏了。这时不能继续，否则会把用户的数据当成空的盖掉。
