@@ -126,11 +126,12 @@ export async function control(port) {
 let nextPort = 19_300 + (process.pid % 500);
 
 /** 打开小样。background 为真时不抢焦点 */
-export async function openSpike(bundle, { data, apps, background = false }) {
+export async function openSpike(bundle, { data, apps, background = false, env = {} }) {
   const port = nextPort++;
   const flags = background ? ["-g"] : [];
   const args = ["--data", data, "--control", String(port), ...apps.flatMap(([name, url]) => ["--app", `${name}=${url}`])];
-  const launched = probe("launch", bundle, ...flags, "-n", "-a", bundle, "--args", ...args, ...(background ? ["--background"] : []));
+  const variables = Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]);
+  const launched = probe("launch", bundle, ...flags, "-n", ...variables, "-a", bundle, "--args", ...args, ...(background ? ["--background"] : []));
   const { send, close } = await control(port);
   const quit = async () => {
     await send("quit").catch(() => {});

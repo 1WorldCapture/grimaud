@@ -1,0 +1,89 @@
+--- a/src/browser.rs
++++ b/src/browser.rs
+@@ -223,6 +223,8 @@
+     )>,
+     pub next_devtools_id: i32,
+     pub frame_rate: i32,
++    /// Whether Chromium was told the page is off screen.
++    pub hidden: bool,
+     /// Whether the page says it is automated (`navigator.webdriver`); see
+     /// [`crate::WebView::set_automated`].
+     pub automated: bool,
+@@ -267,6 +269,7 @@
+             devtools_calls: Vec::new(),
+             next_devtools_id: 1000,
+             frame_rate: 60,
++            hidden: false,
+             automated: false,
+             automation_acknowledged: false,
+             deferred_url: None,
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -89,9 +89,16 @@
+             }
+             Err(_) => None,
+         };
+-        // Pages off screen keep running (agents use them), more slowly.
++        // Pages off screen keep running, but Chromium stops drawing them, as
++        // it does for background tabs. `GPUI_WEB_HIDDEN=slow` keeps them
++        // drawing slowly instead.
+         if let Some(host) = host {
+-            host.set_windowless_frame_rate(HIDDEN_FRAME_RATE);
++            if platform::env("GPUI_WEB_HIDDEN").as_deref() == Some("slow") {
++                host.set_windowless_frame_rate(HIDDEN_FRAME_RATE);
++            } else {
++                page.borrow_mut().hidden = true;
++                host.was_hidden(1);
++            }
+         }
+     }
+     holes
+@@ -387,6 +394,9 @@
+                 host.notify_screen_info_changed();
+                 browser::apply_zoom(host, zoom);
+             }
++            if std::mem::take(&mut self.page.borrow_mut().hidden) {
++                host.was_hidden(0);
++            }
+             // Back from off screen, or a new display.
+             let rate = rate.unwrap_or(self.page.borrow().frame_rate);
+             if host.windowless_frame_rate() != rate {
+--- a/src/platform/macos.rs
++++ b/src/platform/macos.rs
+@@ -420,6 +420,25 @@
+         self.has_frame
+     }
+ 
++    fn refresh_rate(&self) -> Option<i32> {
++        if let Some(rate) = super::env("GPUI_WEB_FPS").and_then(|rate| rate.parse().ok()) {
++            return Some(rate);
++        }
++        // SAFETY: GPUI's view outlives the presenter; main thread only.
++        let rate: isize = unsafe {
++            let window: *mut AnyObject = msg_send![self.gpui_view, window];
++            if window.is_null() {
++                return None;
++            }
++            let screen: *mut AnyObject = msg_send![window, screen];
++            if screen.is_null() {
++                return None;
++            }
++            msg_send![screen, maximumFramesPerSecond]
++        };
++        i32::try_from(rate).ok().filter(|rate| *rate > 0)
++    }
++
+     fn place(&mut self, place: &Placement, window: &mut Window, _cx: &mut App) {
+         self.scale = window.scale_factor() as f64;
+         let bounds = place.visible;
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -128,7 +128,7 @@
+     }
+ }
+ 
+-fn env(name: &str) -> Option<String> {
++pub(crate) fn env(name: &str) -> Option<String> {
+     std::env::var(name).ok().filter(|v| !v.is_empty())
+ }
+ 
