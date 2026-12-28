@@ -71,10 +71,13 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 })
                 .map_err(fail)??;
         }
+        "home" => {
+            window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.go_home(window, cx))).map_err(fail)?;
+        }
         "add" => {
             let (name, url) = rest.split_once('=').ok_or("要写 名字=网址")?;
             window
-                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, window, cx)))
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, None, cx).map(|app| shell.select(&app.id, window, cx))))
                 .map_err(fail)?
                 .map_err(fail)?;
         }
@@ -83,7 +86,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let (name, id) = rest.split_once('=').ok_or("要写 名字=bundle id")?;
             let target = DesktopApp { bundle_id: (!id.is_empty()).then(|| id.into()), launch_path: None };
             window
-                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_desktop(name, target, window, cx)))
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_desktop(name, target, cx).map(|app| shell.select(&app.id, window, cx))))
                 .map_err(fail)?
                 .map_err(fail)?;
         }
@@ -126,6 +129,21 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let input = if command == "mark" { ime::Input::Mark(rest.into()) } else { ime::Input::Commit(rest.into()) };
             window.update(cx, |_, window, _| ime::send(window, input)).map_err(fail)??;
         }
+        "field" => {
+            let field = ime::focused_field()?;
+            if !field.is_null() {
+                return Ok(field);
+            }
+            // 没有回答时说清楚卡在哪：窗口不在最前面，还是我们自己没报告焦点
+            return window
+                .update(cx, |_, window, _| {
+                    let tree: Value =
+                        window.debug_a11y_tree_json().and_then(|tree| serde_json::from_str(&tree).ok()).unwrap_or_default();
+                    let focus = tree["gpui_focus"].as_str().map(|id| tree["nodes"][id].clone());
+                    json!({ "role": null, "active": window.is_window_active(), "focus": focus })
+                })
+                .map_err(fail);
+        }
         "key" => {
             let keystroke = Keystroke::parse(rest).map_err(fail)?;
             let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;
@@ -143,11 +161,12 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let (position, pressed) = (point()?, (command == "drag").then_some(MouseButton::Left));
             window.update(cx, |_, window, cx| mouse_move(position, pressed, window, cx)).map_err(fail)?;
         }
-        "down" | "up" | "click" => {
+        "down" | "up" | "click" | "rightclick" => {
             let position = point()?;
             window
                 .update(cx, |_, window, cx| {
-                    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
+                    let button = if command == "rightclick" { MouseButton::Right } else { MouseButton::Left };
+                    let (modifiers, click_count) = (Modifiers::default(), 1);
                     if command != "up" {
                         mouse_move(position, None, window, cx);
                         let event = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
@@ -252,6 +271,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "transcript": agent.map(|agent| agent.transcript()),
         "running": agent.is_some_and(|agent| agent.is_running()),
         "ask": agent.and_then(|agent| agent.pending()).map(|ask| ask.title.clone()),
+        "askDetail": agent.and_then(|agent| agent.pending()).map(|ask| ask.detail.clone()),
         "settings": settings.map(|settings| json!({
             "busy": settings.is_busy(),
             "error": settings.error(),

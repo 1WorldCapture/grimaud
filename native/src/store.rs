@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use url::Url;
 
 use crate::dock::{Dock, Place};
 use crate::policy::{host_of, parse_web_url};
@@ -36,6 +37,13 @@ pub struct DesktopApp {
     pub bundle_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_path: Option<String>,
+}
+
+impl DesktopApp {
+    /// 更新或移动位置后还是同一个软件，所以有 bundle id 时只看它
+    fn is_same(&self, other: &Self) -> bool {
+        if self.bundle_id.is_some() { self.bundle_id == other.bundle_id } else { self == other }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -158,8 +166,21 @@ impl Store {
         self.root.join("apps").join(id)
     }
 
-    pub fn add_web(&mut self, url: &str, name: &str) -> Result<App> {
+    /// 主对话的目录。放在 apps 外面，不会和应用的混在一起
+    pub fn home_dir(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    /// 这个网址能不能添加，能就返回整理好的网址
+    pub fn check_web(&self, url: &str) -> Result<Url> {
         let Some(url) = parse_web_url(url) else { bail!("网址不对，只支持 http 或 https") };
+        let same = |app: &App| matches!(&app.surface, Surface::Web { url: old, .. } if *old == url.as_str());
+        self.refuse_twice(same)?;
+        Ok(url)
+    }
+
+    pub fn add_web(&mut self, url: &str, name: &str) -> Result<App> {
+        let url = self.check_web(url)?;
         let host = url.host_str().unwrap_or_default();
         let name = match name.trim() {
             "" => host.strip_prefix("www.").unwrap_or(host),
@@ -169,7 +190,15 @@ impl Store {
     }
 
     pub fn add_desktop(&mut self, name: &str, target: DesktopApp) -> Result<App> {
+        self.refuse_twice(|app| matches!(&app.surface, Surface::Desktop(old) if old.is_same(&target)))?;
         self.add(name, Surface::Desktop(target))
+    }
+
+    fn refuse_twice(&self, same: impl Fn(&App) -> bool) -> Result<()> {
+        match self.apps.iter().find(|app| same(app)) {
+            Some(app) => bail!("应用栏里已经有它了，叫「{}」", app.name),
+            None => Ok(()),
+        }
     }
 
     fn add(&mut self, name: &str, surface: Surface) -> Result<App> {
@@ -255,6 +284,7 @@ mod tests {
         store.remove(&mail.id).unwrap();
         assert!(!store.app_dir(&mail.id).exists());
         assert!(store.remove("../..").is_err());
+        assert!(store.add_web("www.docs.test/a", "又一个").unwrap_err().to_string().contains("文档"));
         store.allow_host(&docs.id, "drive.test").unwrap();
         let apps = Store::open(&root).unwrap().apps;
         assert_eq!((apps.len(), &apps[0].id), (1, &docs.id));

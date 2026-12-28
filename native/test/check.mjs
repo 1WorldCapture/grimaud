@@ -58,7 +58,7 @@ const LOAD = `(async () => [localStorage.getItem('k'), await new Promise((ok, no
 
 app = await openApp(bundle, { data, background: true });
 try {
-  await step("没有应用时显示欢迎页，添加后打开网页", async () => {
+  await step("一打开是主对话，添加后打开网页", async () => {
     assert.equal((await status()).selected, null);
     shoot("welcome");
     await assert.rejects(app.send("add 坏=javascript:alert(1)"));
@@ -263,6 +263,8 @@ try {
     await app.quit();
     const from = site.seen.length;
     app = await openApp(bundle, { data, background: true });
+    assert.equal((await status()).selected, null, "一打开是主对话");
+    await app.send("select 0");
     await loaded("/login");
     const s = await status();
     assert.deepEqual(s.apps.map(({ name }) => name), ["测试", "第二个"]);

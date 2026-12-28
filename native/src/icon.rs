@@ -1,29 +1,135 @@
-//! 把网站的图标做成应用栏里大小一致的方块。
+//! 取网站的图标，做成应用栏里大小一致的方块。
 
 use std::io::Cursor;
+use std::time::{Duration, Instant};
 
+use futures::future::{Either, select};
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Task, WeakEntity};
+use gpui_web::{Profile, WebView, WebViewEvent};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops};
 
-const SIDE: u32 = 128;
+use crate::policy::{host_of, is_host_allowed, parse_web_url};
 
-/// 在页面里运行，返回图标地址，大的在前
-pub const CANDIDATES: &str = r#"(() => {
-  const found = [];
+const SIDE: u32 = 128;
+/// 够大就不再试别的图标
+const GOOD: u32 = 96;
+/// 隔一会儿看一次页面好了没有
+const TICK: Duration = Duration::from_millis(400);
+/// 有的网站一直在加载，过了这么久就不等了
+const LOADING: Duration = Duration::from_secs(6);
+/// 跳到别的网站要稳定这么多次，才当作真的要登录
+const AWAY_TRIES: usize = 6;
+/// 打开了却没有图标时，多看几次，有的网站载入后才写上
+const EMPTY_TRIES: usize = 5;
+/// 添加应用时用户在等，不能太久
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// 在页面里运行，返回图标地址，按该试的先后排
+const CANDIDATES: &str = r#"(() => {
+  const big = [], vector = [], small = [];
   for (const link of document.querySelectorAll("link[rel][href]")) {
     const kinds = link.rel.toLowerCase().split(/\s+/);
     const touch = kinds.some((kind) => kind.startsWith("apple-touch-icon"));
     if (!touch && !kinds.includes("icon")) continue;
     if (link.media && !matchMedia(link.media).matches) continue;
-    const sizes = [...link.sizes].map((size) => size === "any" ? 512 : parseInt(size) || 0);
-    found.push({ url: link.href, size: Math.max(0, ...sizes) || (touch ? 180 : 0) });
+    if (!/^(https?:|data:image\/)/.test(link.href)) continue;
+    const size = Math.max(0, ...[...link.sizes].map((size) => parseInt(size) || 0)) || (touch ? 180 : 0);
+    const svg = link.type === "image/svg+xml" || /^data:image\/svg|\.svg([?#]|$)/i.test(link.href);
+    (svg ? vector : size >= 96 ? big : small).push({ url: link.href, size });
   }
-  found.sort((a, b) => b.size - a.size);
-  const urls = [...found.map(({ url }) => url), new URL("/favicon.ico", location.href).href];
-  return urls.filter((url) => /^(https?:|data:image\/)/.test(url)).slice(0, 5);
+  const urls = (list) => list.sort((a, b) => b.size - a.size).slice(0, 3).map(({ url }) => url);
+  // 有的网站放了大图标，却没在页面里写
+  const usual = (path) => new URL(path, location.origin).href;
+  // SVG 总能画得很大，里面却可能只嵌了一张小图，所以排在大图标后面
+  return [...urls(big), usual("/apple-touch-icon.png"), ...urls(vector), ...urls(small), usual("/favicon.ico")];
 })()"#;
 
+/// 在后台打开网站，取到图标就关掉，用户看不到。登录状态和应用共用。
+/// Chromium 按网站记缩放，`zoom` 要和已经打开的同网站页面一致，免得把它也改了
+pub fn fetch(profile: &Profile, home: String, zoom: f32, cx: &mut App) -> Task<Option<Vec<u8>>> {
+    let view = cx.new(|cx| WebView::new(profile, &home, cx));
+    view.read(cx).set_navigation_guard(|url| parse_web_url(url).is_some());
+    view.read(cx).set_zoom(zoom);
+    // 没有人看着，弹窗和对话框都关掉，不然页面会停在那里
+    let on_event = cx.subscribe(&view, |view, event, cx| match event {
+        WebViewEvent::NewWindow { popup, .. } => popup.read(cx).close(),
+        WebViewEvent::JsDialog(_) => cx.defer(move |cx| view.update(cx, |view, _| view.answer_dialog(false, None))),
+        _ => {}
+    });
+    cx.spawn(async move |cx| {
+        let _on_event = on_event;
+        let deadline = cx.background_executor().timer(DEADLINE);
+        let found = watch(&view, &home, cx);
+        futures::pin_mut!(found);
+        match select(found, deadline).await {
+            Either::Left((found, _)) => found,
+            Either::Right(_) => None,
+        }
+    })
+}
+
+async fn watch(view: &Entity<WebView>, home: &str, cx: &AsyncApp) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    let page = view.downgrade();
+    let (mut away, mut empty) = (0, 0);
+    loop {
+        cx.background_executor().timer(TICK).await;
+        let (url, loading, failed) =
+            view.read_with(cx, |view, _| (view.url(), view.is_loading(), view.error().is_some() || view.failure().is_some()));
+        if failed {
+            return None;
+        }
+        if loading && started.elapsed() < LOADING {
+            continue;
+        }
+        if host_of(&url).is_some_and(|host| is_host_allowed(&host, home, &[])) {
+            // 页面还没开始打开时问不到，不算没有图标
+            let Some(urls) = candidates(&page, cx).await else { continue };
+            if let Some(tile) = best(&page, urls, cx).await {
+                return Some(tile);
+            }
+            empty += 1;
+            if empty == EMPTY_TRIES {
+                return None;
+            }
+            continue;
+        }
+        // 要先登录的网站会跳到登录页。那里的图标不是它的，改取它自己网站上的
+        away += 1;
+        if away == AWAY_TRIES {
+            let home = parse_web_url(home)?;
+            let own = ["/apple-touch-icon.png", "/favicon.ico"].iter().filter_map(|path| home.join(path).ok());
+            return best(&page, own.map(String::from).collect(), cx).await;
+        }
+    }
+}
+
+/// 从打开着的页面里取图标
+pub async fn find(view: &WeakEntity<WebView>, cx: &AsyncApp) -> Option<Vec<u8>> {
+    best(view, candidates(view, cx).await?, cx).await
+}
+
+async fn candidates(view: &WeakEntity<WebView>, cx: &AsyncApp) -> Option<Vec<String>> {
+    let urls = view.read_with(cx, |view, cx| view.evaluate(CANDIDATES, cx)).ok()?.await.ok()?;
+    serde_json::from_value(urls).ok()
+}
+
+async fn best(view: &WeakEntity<WebView>, urls: Vec<String>, cx: &AsyncApp) -> Option<Vec<u8>> {
+    let mut best = vec![];
+    for url in urls {
+        let Some(png) = view.read_with(cx, |view, cx| view.download_image(&url, 256, cx)).ok()?.await else { continue };
+        if side(&png) > side(&best) {
+            best = png;
+        }
+        if side(&best) >= GOOD {
+            break;
+        }
+    }
+    cx.background_spawn(async move { tile(&best) }).await
+}
+
 /// 图标自带底色就铺满；四角透明的放在白底中间，深色外观下也看得清
-pub fn tile(png: &[u8]) -> Option<Vec<u8>> {
+fn tile(png: &[u8]) -> Option<Vec<u8>> {
     let icon = image::load_from_memory_with_format(png, ImageFormat::Png).ok()?.to_rgba8();
     let (width, height) = icon.dimensions();
     if width.min(height) < 8 {
@@ -44,7 +150,7 @@ pub fn tile(png: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// PNG 的边长，不解码
-pub fn side(png: &[u8]) -> u32 {
+fn side(png: &[u8]) -> u32 {
     let size = image::ImageReader::with_format(Cursor::new(png), ImageFormat::Png).into_dimensions();
     size.map_or(0, |(width, height)| width.min(height))
 }

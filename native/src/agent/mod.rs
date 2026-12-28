@@ -1,8 +1,9 @@
-//! 一个应用的常驻 agent。循环、重试和对话压缩由 yoagent 负责，工具全部是我们自己的。
+//! 常驻 agent：每个应用一个，主对话也有一个。循环、重试和对话压缩由 yoagent 负责，工具全部是我们自己的。
 //!
 //! yoagent 在后台线程上跑；网页只能在主线程上操作，所以工具的调用送回这里一个个执行。
 
 mod ax_tree;
+mod home;
 mod keys;
 mod memory;
 pub mod models;
@@ -12,7 +13,7 @@ mod tools;
 pub mod window;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +40,7 @@ use self::tools::{Call, Output, RemoteTool, text_arg};
 use self::window::WindowSession;
 use crate::desktop::Permissions;
 use crate::policy::host_of;
+use crate::shell::Shell;
 use crate::store::{App as AppConfig, read_json, write_json};
 
 const MAX_STEPS: usize = 80;
@@ -50,6 +52,8 @@ const NOT_APPROVED: &str = "用户没有允许这次操作，请不要重试";
 pub enum Stage {
     Web { view: Entity<WebView>, rules: Rc<Rules> },
     Desktop(Rc<WindowSession>),
+    /// 主对话，管应用栏里有哪些应用
+    Home(WeakEntity<Shell>),
 }
 
 /// 对话里显示的一条
@@ -60,6 +64,8 @@ pub enum Item {
     Agent(String),
     Action(String),
     Error(String),
+    /// 主 agent 刚添加的应用，内容是它的 id
+    App(String),
 }
 
 /// 需要用户点头的事
@@ -67,7 +73,15 @@ pub enum Item {
 pub struct Ask {
     pub title: String,
     pub detail: String,
-    reply: Sender<bool>,
+    /// 两个按钮上的字
+    pub yes: &'static str,
+    pub no: &'static str,
+}
+
+impl Ask {
+    fn new(title: String, detail: String) -> Self {
+        Self { title, detail, yes: "允许", no: "不允许" }
+    }
 }
 
 pub enum Event {
@@ -83,7 +97,8 @@ struct Run {
 }
 
 pub struct Agent {
-    app: AppConfig,
+    /// 主对话的 agent 没有对应的应用
+    app: Option<AppConfig>,
     dir: PathBuf,
     models: Rc<Models>,
     stage: Stage,
@@ -93,15 +108,32 @@ pub struct Agent {
     /// 正在写的回复
     streaming: String,
     run: Option<Run>,
-    ask: Option<Ask>,
+    ask: Option<(Ask, Sender<bool>)>,
 }
 
 impl EventEmitter<Event> for Agent {}
 
 impl Agent {
     pub fn open(app: AppConfig, dir: PathBuf, models: Rc<Models>, stage: Stage) -> Result<Self> {
-        let transcript = read_json(&dir.join("transcript.json"))?;
-        Ok(Self { app, dir, models, stage, approved: false, transcript, streaming: String::new(), run: None, ask: None })
+        let transcript = load_transcript(&dir)?;
+        Ok(Self::new(Some(app), dir, models, stage, transcript))
+    }
+
+    /// 主对话的 agent
+    pub fn home(dir: PathBuf, models: Rc<Models>, shell: WeakEntity<Shell>, transcript: Vec<Item>) -> Self {
+        Self::new(None, dir, models, Stage::Home(shell), transcript)
+    }
+
+    fn new(app: Option<AppConfig>, dir: PathBuf, models: Rc<Models>, stage: Stage, transcript: Vec<Item>) -> Self {
+        Self { app, dir, models, stage, approved: false, transcript, streaming: String::new(), run: None, ask: None }
+    }
+
+    fn name(&self) -> String {
+        self.app.as_ref().map(|app| app.name.clone()).unwrap_or_default()
+    }
+
+    pub fn has_model(&self) -> bool {
+        self.models.saved().is_some()
     }
 
     pub fn transcript(&self) -> &[Item] {
@@ -117,12 +149,12 @@ impl Agent {
     }
 
     pub fn pending(&self) -> Option<&Ask> {
-        self.ask.as_ref()
+        self.ask.as_ref().map(|(ask, _)| ask)
     }
 
     pub fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if let Some(ask) = self.ask.take() {
-            ask.reply.try_send(allow).ok();
+        if let Some((_, reply)) = self.ask.take() {
+            reply.try_send(allow).ok();
         }
         cx.notify();
     }
@@ -197,7 +229,7 @@ impl Agent {
                 view.read(cx).set_keep_drawing(working);
             }
             Stage::Desktop(window) if !working => window.end(),
-            Stage::Desktop(_) => {}
+            Stage::Desktop(_) | Stage::Home(_) => {}
         }
     }
 
@@ -215,6 +247,7 @@ impl Agent {
                 Self::begin(this, window, cancel, cx).await?;
                 window::definitions()
             }
+            Stage::Home(_) => home::definitions(),
         };
         let tools = definitions
             .into_iter()
@@ -223,7 +256,7 @@ impl Agent {
             .map(|def| Box::new(RemoteTool { def, calls: calls.clone() }) as _)
             .collect();
         drop(calls);
-        let mut context = AgentContext { system_prompt: prompt::system_prompt(&app, ready.vision), messages: history, tools };
+        let mut context = AgentContext { system_prompt: prompt::system_prompt(app.as_ref(), ready.vision), messages: history, tools };
         let steps = Arc::new(AtomicUsize::new(0));
         let config = loop_config(&ready, steps.clone());
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -301,10 +334,10 @@ impl Agent {
     }
 
     /// 在对话里问用户，等到回答为止。任务停止后没人回答，当作不允许。
-    async fn request(this: &WeakEntity<Self>, title: String, detail: String, cx: &mut AsyncApp) -> bool {
+    async fn request(this: &WeakEntity<Self>, ask: Ask, cx: &mut AsyncApp) -> bool {
         let (reply, answer) = async_channel::bounded(1);
         let shown = this.update(cx, |this, cx| {
-            this.ask = Some(Ask { title, detail, reply });
+            this.ask = Some((ask, reply));
             cx.emit(Event::Asking);
             cx.notify();
         });
@@ -314,13 +347,13 @@ impl Agent {
     /// 面板里显示的窗口就是用户要处理的那个，别的窗口要再问
     async fn begin(this: &WeakEntity<Self>, window: &WindowSession, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
         ensure!(Permissions::current().ready(), "请先在右侧面板完成系统授权");
-        let name = this.read_with(cx, |this, _| this.app.name.clone())?;
+        let name = this.read_with(cx, |this, _| this.name())?;
         let (this, cx) = (this.clone(), cx.clone());
         let confirm = Rc::new(move |target: crate::desktop::DesktopWindow| {
             let (this, mut cx) = (this.clone(), cx.clone());
             let title = format!("允许 agent 查看「{name}」的另一个窗口吗？");
             let detail = format!("窗口是「{}」。允许后，它的内容会发给你设置的模型服务，agent 也能操作它。", target.label());
-            async move { Self::request(&this, title, detail, &mut cx).await }.boxed_local()
+            async move { Self::request(&this, Ask::new(title, detail), &mut cx).await }.boxed_local()
         });
         tokio::select! {
             opened = window.begin(confirm) => opened.map_err(|error| anyhow!(error)),
@@ -331,14 +364,14 @@ impl Agent {
 
     /// 操作桌面软件前要用户点头，每次打开 Grimaud 问一次
     async fn ensure_approved(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<(), String> {
-        let state = this.read_with(cx, |this, _| (this.approved, this.app.name.clone()));
+        let state = this.read_with(cx, |this, _| (this.approved, this.name()));
         let (approved, name) = state.map_err(|_| NOT_APPROVED.to_string())?;
         if approved {
             return Ok(());
         }
         let title = format!("允许 agent 操作「{name}」吗？");
         let detail = "它会在后台点击和输入，不占用你的鼠标。这次允许在退出 Grimaud 前有效。".into();
-        if !Self::request(this, title, detail, cx).await {
+        if !Self::request(this, Ask::new(title, detail), cx).await {
             return Err(NOT_APPROVED.into());
         }
         this.update(cx, |this, _| this.approved = true).map_err(|_| NOT_APPROVED.to_string())
@@ -349,7 +382,7 @@ impl Agent {
         let Some(host) = host_of(url) else { return Err(DENIED.into()) };
         let Ok((allowed, name)) = this.read_with(cx, |this, _| {
             let allowed = matches!(&this.stage, Stage::Web { rules, .. } if rules.is_allowed(&host));
-            (allowed, this.app.name.clone())
+            (allowed, this.name())
         }) else {
             return Err(DENIED.into());
         };
@@ -358,7 +391,7 @@ impl Agent {
         }
         let title = format!("允许「{name}」的 agent 操作 {host} 吗？");
         let detail = "这个网站不属于该应用。所有应用共用登录，允许后它能用你在这个网站上的账号。".into();
-        if !Self::request(this, title, detail, cx).await {
+        if !Self::request(this, Ask::new(title, detail), cx).await {
             return Err(DENIED.into());
         }
         this.update(cx, |this, cx| {
@@ -374,6 +407,12 @@ impl Agent {
 enum Hands {
     Web(PageHands),
     Desktop(Rc<WindowSession>),
+    Home(WeakEntity<Shell>),
+}
+
+/// 读出存下来的对话
+pub fn load_transcript(dir: &Path) -> Result<Vec<Item>> {
+    read_json(&dir.join("transcript.json"))
 }
 
 /// 离开作用域时把页面恢复原样，不管任务是做完还是被停止
@@ -395,6 +434,7 @@ async fn handle_calls(this: WeakEntity<Agent>, stage: Stage, vision: bool, calls
     let mut hands = match stage {
         Stage::Web { view, rules } => Hands::Web(PageHands { driver: PageDriver::new(view, rules), cx: cx.clone() }),
         Stage::Desktop(window) => Hands::Desktop(window),
+        Stage::Home(shell) => Hands::Home(shell),
     };
     while let Ok(call) = calls.recv().await {
         let result = if call.name.starts_with("memory_") {
@@ -405,6 +445,7 @@ async fn handle_calls(this: WeakEntity<Agent>, stage: Stage, vision: bool, calls
             match &mut hands {
                 Hands::Web(hands) => operate_page(&this, &mut hands.driver, call.name, &call.args, cx).await,
                 Hands::Desktop(window) => operate_window(&this, window, call.name, &call.args, vision, cx).await,
+                Hands::Home(shell) => home::run(&this, shell, call.name, &call.args, cx).await.map(Into::into),
             }
         };
         call.reply.send(result).await.ok();

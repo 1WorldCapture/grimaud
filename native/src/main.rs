@@ -1,7 +1,6 @@
 //! Grimaud：左边放应用，中间和 agent 说话，右边打开应用。
 //! 界面用 GPUI 画，网页用内嵌的 Chromium（CEF）显示。
 
-mod add_app;
 mod agent;
 mod capture;
 mod chat;
@@ -9,6 +8,7 @@ mod control;
 mod desktop;
 mod desktop_panel;
 mod dock;
+mod field;
 mod group_name;
 mod guide;
 mod icon;
@@ -111,10 +111,13 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let store = store::Store::open(&data)?;
     let keys = if testing && !options.keychain { Keys::memory() } else { Keys::Keychain };
     let models = Models::open(data.join("model.json"), keys)?;
+    let home = agent::load_transcript(&store.home_dir())?;
     let desktop = desktop::Desktop::default();
 
     gpui_kit::init(cx);
     theme::init(cx);
+    #[cfg(target_os = "macos")]
+    field::init();
     guide::PermissionGuide::init(&data, cx);
     gpui_web::init(
         RuntimeOptions {
@@ -150,7 +153,8 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         display_id: screen.map(|screen| screen.id()),
         window_min_size: Some(size(px(900.), px(560.))),
         window_background: gpui_web::window_background(),
-        focus: !options.background,
+        // 先不抢焦点，等窗口建好再激活（见下面）
+        focus: false,
         titlebar: Some(TitlebarOptions {
             title: Some("Grimaud".into()),
             appears_transparent: true,
@@ -161,7 +165,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let for_shell = desktop.clone();
     let (window, shell) = gpui_kit::open_window(window_options, cx, move |window, cx| {
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
-        cx.new(|cx| Shell::new(store, models, for_shell, window, cx))
+        cx.new(|cx| Shell::new(store, models, for_shell, home, window, cx))
     })?;
     // 组件库会给整个窗口铺底色，盖住下面的网页；底色改由 HoleBackground 画
     if let Some(root) = window.downcast::<gpui_kit::base::Root>() {
@@ -185,7 +189,10 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         }
     })
     .detach();
+    // GPUI 建好窗口之后才接上辅助功能。要是建窗口时就拿到焦点，辅助功能会错过这一次，
+    // 一直以为窗口不在最前面，语音输入软件就认不出输入框
     if !options.background {
+        window.update(cx, |_, window, _| window.activate_window())?;
         cx.activate(true);
     }
     Ok(())
@@ -238,7 +245,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-n", AddNew, None),
+        KeyBinding::new("cmd-n", OpenHome, None),
         KeyBinding::new("cmd-\\", ToggleChat, None),
         KeyBinding::new("cmd-l", OpenAddress, None),
         KeyBinding::new("cmd-[", Back, None),
@@ -284,7 +291,7 @@ fn bind(cx: &mut App) {
             MenuItem::os_action("全选", input::SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("应用").items([
-            item("添加应用", Box::new(AddNew)),
+            item("主对话", Box::new(OpenHome)),
             item("显示或收起对话栏", Box::new(ToggleChat)),
         ]),
         Menu::new("网页").items([

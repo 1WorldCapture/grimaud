@@ -43,6 +43,38 @@ pub fn send(window: &Window, input: Input) -> Result<(), String> {
     Ok(())
 }
 
+/// 别的软件眼里，现在选中的是什么：语音输入靠这个判断能不能放文字。
+/// 第一次问只会让 GPUI 开始准备，要等下一帧再问一次。没选中输入框，或者窗口不在最前面时，返回 null
+#[cfg(target_os = "macos")]
+pub fn focused_field() -> Result<serde_json::Value, String> {
+    use objc2::rc::Retained;
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
+    use objc2_foundation::{NSRange, NSString};
+
+    // SAFETY: 在主线程上，调用的都是 NSAccessibility 的标准方法
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let field: Option<Retained<AnyObject>> = msg_send![&*app, accessibilityFocusedUIElement];
+        let Some(field) = field else { return Ok(serde_json::Value::Null) };
+        let role: Option<Retained<NSString>> = msg_send![&*field, accessibilityRole];
+        let value: Option<Retained<AnyObject>> = msg_send![&*field, accessibilityValue];
+        let value = value.and_then(|value| value.downcast::<NSString>().ok());
+        let selected: NSRange = msg_send![&*field, accessibilitySelectedTextRange];
+        let writable: bool = msg_send![&*field, isAccessibilitySelectorAllowed: sel!(setAccessibilityValue:)];
+        Ok(serde_json::json!({
+            "role": role.map(|role| role.to_string()),
+            "value": value.map(|value| value.to_string()),
+            "selected": [selected.location, selected.length],
+            "writable": writable,
+        }))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn focused_field() -> Result<serde_json::Value, String> {
+    Err("只在 Mac 上可用".into())
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn send(_: &Window, input: Input) -> Result<(), String> {
     let (Input::Mark(text) | Input::Commit(text)) = input;

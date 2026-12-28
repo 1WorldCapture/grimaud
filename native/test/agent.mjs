@@ -186,6 +186,7 @@ try {
   await step("重开后接着聊；看不了图的模型没有截图工具", async () => {
     await app.quit();
     app = await openApp(bundle, { data, background: true });
+    await app.send("select 0");
     assert.equal(last(await status()).text, "继续");
     await setModel("text-only");
     model.play([

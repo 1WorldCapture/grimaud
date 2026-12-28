@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{self, Input, InputEvent, InputState},
+    input::{self, InputEvent, InputState},
     notification::Notification,
     v_flex,
 };
@@ -18,6 +18,7 @@ use gpui_kit::*;
 use gpui_web::{DialogKind, Disposition, FileChooser, JsDialog, Profile, WebView, WebViewEvent};
 
 use crate::agent::Rules;
+use crate::field;
 use crate::icon;
 use crate::page_fit::{Fits, MEASURE, Measured};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
@@ -33,8 +34,6 @@ const FIT_AFTER_RESIZE: &[u64] = &[200];
 const FIT_NEW_SITE: &[u64] = &[50, 250, 450, 700, 1000, 1400, 1900, 2500, 3200, 4000, 6000];
 /// 图标定下来再取，有的网站载入时会换几次
 const ICON_AFTER: Duration = Duration::from_millis(1000);
-/// 够大就不再试别的图标
-const GOOD_ICON: u32 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -322,27 +321,14 @@ impl WebPanel {
     fn find_icon(&mut self, cx: &mut Context<Self>) {
         self.icon = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ICON_AFTER).await;
-            let Ok(Some(urls)) = this.read_with(cx, |this, cx| {
+            let Ok(Some(view)) = this.read_with(cx, |this, cx| {
                 let view = this.view.read(cx);
                 let home = host_of(&view.url()).is_some_and(|host| is_host_allowed(&host, &this.home, &[]));
-                (home && view.failure().is_none()).then(|| view.evaluate(icon::CANDIDATES, cx))
+                (home && view.failure().is_none()).then(|| this.view.downgrade())
             }) else {
                 return;
             };
-            let urls: Vec<String> = urls.await.ok().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
-            let mut best = vec![];
-            for url in urls {
-                let Ok(download) = this.read_with(cx, |this, cx| this.view.read(cx).download_image(&url, 256, cx)) else { return };
-                let Some(png) = download.await else { continue };
-                if icon::side(&png) > icon::side(&best) {
-                    best = png;
-                }
-                if icon::side(&best) >= GOOD_ICON {
-                    break;
-                }
-            }
-            let tile = cx.background_spawn(async move { icon::tile(&best) }).await;
-            if let Some(tile) = tile {
+            if let Some(tile) = icon::find(&view, cx).await {
                 this.update(cx, |_, cx| cx.emit(IconFound(tile))).ok();
             }
         }));
@@ -526,7 +512,7 @@ impl WebPanel {
 
     // ---- 画面 ----
 
-    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let page = self.page().read(cx);
         let (back, forward, loading) = (page.can_go_back(), page.can_go_forward(), page.is_loading());
@@ -572,7 +558,7 @@ impl WebPanel {
                 button("reload", "icons/rotate-cw.svg", "刷新", Command::Reload)
             })
             .child(button("home", "icons/house.svg", "首页", Command::Home))
-            .child(div().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).child(Input::new(&self.address).small()))
+            .child(div().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).child(field::input(&self.address, |input| input.small(), window, cx)))
     }
 
     fn notice_view(&self, cx: &App) -> impl IntoElement {
@@ -683,7 +669,7 @@ impl WebPanel {
 }
 
 impl Render for WebPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.page().clone();
         let engine_error = page.read(cx).error().map(str::to_string);
         let failure = self.failure(cx).filter(|_| self.popup.is_none());
@@ -715,7 +701,7 @@ impl Render for WebPanel {
                     .child(div().flex_1().min_h_0().child(content)),
             )
             .when(self.notice.is_some() && !self.reveal.is_open(), |this| this.child(self.notice_view(cx)))
-            .when(self.reveal.is_open(), |this| this.child(self.bar(cx)))
+            .when(self.reveal.is_open(), |this| this.child(self.bar(window, cx)))
     }
 }
 
