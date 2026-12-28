@@ -52,7 +52,7 @@ export class Workspace {
       session = new WindowSession(
         this.desktop,
         app,
-        (window) => this.emit({ type: "window", appId: app.id, window }),
+        (view) => this.emit({ type: "window", appId: app.id, view }),
         (x, y) => this.emit({ type: "pointer", appId: app.id, x, y }),
       );
       this.windows.set(app.id, session);

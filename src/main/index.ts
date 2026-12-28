@@ -106,9 +106,11 @@ function registerIpc(window: BrowserWindow, workspace: Workspace, emit: (event: 
     guidePermissions: () => guide.start(),
     installedApps: () => desktop.installedApps(),
     openDesktopApp: (id) => workspace.windowSession(desktopApp(id)).refresh({ launch: true }),
+    refreshDesktopApp: (id) => workspace.windowSession(desktopApp(id)).refresh({ launch: false }),
+    switchDesktopWindow: (id, windowId) => workspace.windowSession(desktopApp(id)).switchTo(windowId),
     focusDesktopApp: (id) => {
       const target = desktopApp(id);
-      return desktop.focus(target, workspace.windowSession(target).current);
+      return desktop.focus(target, workspace.windowSession(target).view.current);
     },
 
     agentState: (id) => workspace.agent(id).state(),

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { lastText, say, startFakeModel, tool } from "./fake-model.mjs";
 import { idle, launchBundle, send, until } from "./harness.mjs";
 
@@ -32,7 +32,9 @@ const token = (body, pattern) => {
 
 /** 在真的 Mac 上：TextEdit 在后台被操作，同时画面投进面板。 */
 export async function run(shots) {
-  const file = join(await mkdtemp(join(tmpdir(), "grimaud-")), "note.txt");
+  // 名字每次都不同：TextEdit 里可能还开着用户自己的文稿，只能碰这一个
+  const file = join(await mkdtemp(join(tmpdir(), "grimaud-")), `grimaud-test-${Date.now()}.txt`);
+  const title = basename(file, ".txt");
   await writeFile(file, "first line\n");
   sh("open", "-g", "-a", "TextEdit", file);
 
@@ -51,7 +53,16 @@ export async function run(shots) {
     assert.ok(name, "软件列表里没有 TextEdit");
     await ui.getByLabel("搜索软件").fill(name);
     await ui.locator(".installed button", { has: ui.getByText(name, { exact: true }) }).first().click();
-    await ui.locator(".window-title", { hasText: "note.txt" }).waitFor();
+    await ui.locator(".live, .notice").first().waitFor();
+    const shown = ui.locator(".window-title", { hasText: title });
+    const option = ui.locator(".window-picker option", { hasText: title });
+    await until(async () => (await shown.count()) || (await option.count()), `窗口列表里有 ${title}`).catch(async (error) => {
+      console.log("面板：", await ui.locator(".panel").innerText());
+      throw error;
+    });
+    if (!(await shown.count())) await ui.getByLabel("选择窗口").selectOption(await option.getAttribute("value"));
+    await shown.waitFor();
+    console.log("✓ 选中测试文稿的窗口，TextEdit 共开着", (await ui.locator(".window-picker option").count()) || 1, "个窗口");
 
     const frame = () =>
       ui.evaluate(() => {
@@ -87,7 +98,11 @@ export async function run(shots) {
 
     model.play([
       [tool("read_window")],
-      (body) => [tool("set_element_value", { element_token: token(body, /AXTextArea|text ?area/i), value: "written in background" })],
+      (body) => {
+        // 没读到测试文稿就停下，绝不往别的文稿里写
+        assert.match(lastText(body), /first line/);
+        return [tool("set_element_value", { element_token: token(body, /AXTextArea|text ?area/i), value: "written in background" })];
+      },
       [tool("read_window")],
       (body) => {
         assert.match(lastText(body), /written in background/);

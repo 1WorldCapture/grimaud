@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { type Chord, parseKeys } from "../shared/keys";
-import type { DesktopAppConfig, DesktopPermissions, DesktopWindow, InstalledApp } from "../shared/types";
+import type { DesktopAppConfig, DesktopPermissions, DesktopView, DesktopWindow, InstalledApp } from "../shared/types";
 import { type AgentTool, defineTool, ToolError, type ToolOutput, WAIT } from "./tools";
 
 const MAX_SCREENSHOT_EDGE = 1568;
@@ -74,16 +74,16 @@ export class Desktop {
     const mine = (window: WindowInfo) =>
       window.pid !== undefined && (pids.has(window.pid) || (!app.bundleId && window.appName === app.name));
     return windows
-      .filter((window) => mine(window) && !window.minimized && (window.layer ?? 0) === 0)
+      .filter((window) => mine(window) && !window.minimized && (window.layer ?? 0) === 0 && !window.kind)
       .filter((window) => window.bounds.width >= 80 && window.bounds.height >= 60)
+      .sort((a, b) => Number((b.zIndex ?? 0n) - (a.zIndex ?? 0n)) || area(b) - area(a))
       .map((window) => ({
         windowId: String(window.windowId),
         pid: window.pid as number,
         title: window.title,
         width: window.bounds.width,
         height: window.bounds.height,
-      }))
-      .sort((a, b) => b.width * b.height - a.width * a.height);
+      }));
   }
 
   /** 在后台打开应用，等它的窗口出现。 */
@@ -127,6 +127,8 @@ export class Desktop {
   }
 }
 
+const area = ({ bounds }: WindowInfo) => bounds.width * bounds.height;
+
 /** 只走辅助功能接口的工具：没有前台方式，所以不收 delivery_mode 也不会抢焦点。 */
 const ALWAYS_BACKGROUND = new Set(["set_value", "invoke_menu"]);
 
@@ -138,15 +140,20 @@ export function backgroundArgs(name: string, accepted: Set<string> | undefined):
 
 type Point = { x: number; y: number };
 
-/** 一个桌面应用当前正在看、正在操作的窗口。画面和操作都跟着它走。 */
+/**
+ * 一个桌面应用当前正在看、正在操作的窗口。画面和操作都跟着它走。
+ * 它可能中途换掉：用户在面板里换了，或者原来的关了。这时要重新读取才能继续操作，免得改错文稿。
+ */
 export class WindowSession {
-  current: DesktopWindow | null = null;
+  view: DesktopView = { current: null, windows: [] };
   private image = { width: 0, height: 0 };
+  /** 最近一次读取或截图的窗口，操作只会发给它 */
+  private readId: string | null = null;
 
   constructor(
-    private readonly desktop: Desktop,
+    private readonly desktop: Pick<Desktop, "windows" | "launch" | "call" | "act">,
     private readonly app: DesktopAppConfig,
-    private readonly onWindow: (window: DesktopWindow | null) => void,
+    private readonly onView: (view: DesktopView) => void,
     private readonly onPointer: PointerListener,
   ) {}
 
@@ -154,41 +161,39 @@ export class WindowSession {
     return `grimaud-${this.app.id.slice(0, 8)}`;
   }
 
-  async windows(): Promise<DesktopWindow[]> {
-    return this.desktop.windows(this.app);
-  }
-
-  /** 沿用当前窗口；它关掉了就换成最大的那个。 */
-  async refresh(options: { launch: boolean }): Promise<DesktopWindow | null> {
-    let windows = await this.windows();
+  /** 沿用当前窗口；它关掉了就换成最前面的那个。 */
+  async refresh(options: { launch: boolean }): Promise<DesktopView> {
+    let windows = await this.desktop.windows(this.app);
     if (windows.length === 0 && options.launch) windows = await this.desktop.launch(this.app);
-    this.use(windows.find((window) => window.windowId === this.current?.windowId) ?? windows[0] ?? null);
-    return this.current;
+    this.show(windows, this.view.current?.windowId);
+    return this.view;
   }
 
-  private use(window: DesktopWindow | null): void {
-    if (window?.windowId !== this.current?.windowId) {
-      this.image = { width: 0, height: 0 };
-      this.onWindow(window);
-    }
-    this.current = window;
+  private show(windows: DesktopWindow[], windowId: string | undefined): void {
+    const view = { current: windows.find((window) => window.windowId === windowId) ?? windows[0] ?? null, windows };
+    const changed = JSON.stringify(view) !== JSON.stringify(this.view);
+    if (view.current?.windowId !== this.view.current?.windowId) this.image = { width: 0, height: 0 };
+    this.view = view;
+    if (changed) this.onView(view);
   }
 
-  async switchTo(windowId: string): Promise<void> {
-    const window = (await this.windows()).find((item) => item.windowId === windowId);
-    if (!window) throw new ToolError("这个窗口不存在，请重新列出窗口");
-    this.use(window);
+  async switchTo(windowId: string): Promise<DesktopView> {
+    const windows = await this.desktop.windows(this.app);
+    if (!windows.some((item) => item.windowId === windowId)) throw new ToolError("这个窗口不存在，请重新列出窗口");
+    this.show(windows, windowId);
+    return this.view;
   }
 
   private async target() {
-    const window = await this.refresh({ launch: true });
-    if (!window) throw new ToolError(`${this.app.name} 没有打开的窗口`);
-    return { pid: window.pid, window_id: Number(window.windowId), session: this.session };
+    const { current } = await this.refresh({ launch: true });
+    if (!current) throw new ToolError(`${this.app.name} 没有打开的窗口`);
+    return { pid: current.pid, window_id: Number(current.windowId), session: this.session };
   }
 
   async read(options: { tree: boolean; query?: string }): Promise<Required<ToolOutput>> {
+    const target = await this.target();
     const result = await this.desktop.call("get_window_state", {
-      ...(await this.target()),
+      ...target,
       include_accessibility_tree: options.tree,
       include_screenshot: true,
       max_image_dimension: MAX_SCREENSHOT_EDGE,
@@ -199,8 +204,17 @@ export class WindowSession {
     const data = result.structuredJson ? (JSON.parse(result.structuredJson) as Record<string, unknown>) : {};
     const width = Number(data["screenshot_width"]);
     const height = Number(data["screenshot_height"]);
-    if (width > 0 && height > 0) this.image = { width, height };
-    return { text: result.text, image: { data: image.dataBase64, mimeType: image.mimeType } };
+    // 截图期间窗口被换掉的话，这张图不能用来操作新窗口
+    if (String(target.window_id) === this.view.current?.windowId && width > 0 && height > 0) this.image = { width, height };
+    this.readId = String(target.window_id);
+    return { text: this.describe(target.window_id) + result.text, image: { data: image.dataBase64, mimeType: image.mimeType } };
+  }
+
+  /** 开着好几个窗口时，告诉 agent 读到的是哪一个 */
+  private describe(windowId: number): string {
+    const { windows } = this.view;
+    const title = windows.find((window) => window.windowId === String(windowId))?.title;
+    return windows.length > 1 ? `这个应用开着 ${windows.length} 个窗口，当前是「${title || "没有标题"}」。要操作别的窗口，先用 list_windows 和 switch_window。\n` : "";
   }
 
   /** agent 的坐标是截图里的像素，和 Cua Driver 用的一样，只检查有没有越界。 */
@@ -217,6 +231,9 @@ export class WindowSession {
    */
   private async act(name: string, args: Record<string, unknown>): Promise<string> {
     const target = await this.target();
+    if (this.readId !== String(target.window_id)) {
+      throw new ToolError(`当前窗口是「${this.view.current?.title || "没有标题"}」，还没有读取过。为免改错地方，没有执行，请先用 read_window 确认`);
+    }
     const result = await this.desktop.act(name, { ...target, ...args });
     // 按元素点击时坐标由驱动算出，从结果里取出来，好在画面上标出位置
     const hit = /window_point=\(([\d.]+), ([\d.]+)\)/.exec(result.text);
@@ -353,7 +370,10 @@ export function windowTools(window: WindowSession, approve: () => Promise<boolea
       name: "list_windows",
       description: "列出这个应用打开的窗口。",
       input: z.object({}),
-      run: async () => JSON.stringify({ current: window.current?.windowId, windows: await window.windows() }),
+      run: async () => {
+        const { current, windows } = await window.refresh({ launch: false });
+        return JSON.stringify({ current: current?.windowId, windows });
+      },
     }),
     defineTool({
       name: "switch_window",
@@ -361,7 +381,7 @@ export function windowTools(window: WindowSession, approve: () => Promise<boolea
       input: z.object({ window_id: z.string() }),
       run: async ({ window_id }) => {
         await window.switchTo(window_id);
-        return "已切换";
+        return "已切换，请重新读取窗口";
       },
     }),
     defineTool({ name: "wait", ...WAIT }),

@@ -4,7 +4,7 @@ import type { GrimaudApi, MainEvent } from "../shared/types";
 const METHODS = [
   "listApps", "addApp", "removeApp", "selectApp", "setPanelBounds",
   "webCommand", "webNavigate",
-  "desktopPermissions", "guidePermissions", "installedApps", "openDesktopApp", "focusDesktopApp",
+  "desktopPermissions", "guidePermissions", "installedApps", "openDesktopApp", "refreshDesktopApp", "switchDesktopWindow", "focusDesktopApp",
   "agentState", "send", "stop", "newConversation", "answerAsk",
   "modelSettings", "listModels", "saveModel",
 ] as const satisfies readonly Exclude<keyof GrimaudApi, "onEvent">[];

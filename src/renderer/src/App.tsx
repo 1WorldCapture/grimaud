@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AgentState, AppConfig, DesktopWindow, PermissionAsk, WebState } from "../../shared/types";
+import type { AgentState, AppConfig, DesktopView, PermissionAsk, WebState } from "../../shared/types";
 import { AddApp } from "./AddApp";
 import { Chat } from "./Chat";
 import { DesktopPanel } from "./DesktopPanel";
@@ -18,7 +18,7 @@ export function App() {
   const [dialog, setDialog] = useState<"add" | "settings" | null>(null);
   const [web, setWeb] = useState<Record<string, WebState>>({});
   const [agents, setAgents] = useState<Record<string, AgentState>>({});
-  const [windows, setWindows] = useState<Record<string, DesktopWindow | null>>({});
+  const [windows, setWindows] = useState<Record<string, DesktopView>>({});
   const [pointers, setPointers] = useState<Record<string, Pointer>>({});
   const [asks, setAsks] = useState<PermissionAsk[]>([]);
 
@@ -33,7 +33,7 @@ export function App() {
       if (event.type === "apps") setApps(event.apps);
       else if (event.type === "web") setWeb((all) => ({ ...all, [event.state.appId]: event.state }));
       else if (event.type === "agent") setAgents((all) => ({ ...all, [event.appId]: event.state }));
-      else if (event.type === "window") setWindows((all) => ({ ...all, [event.appId]: event.window }));
+      else if (event.type === "window") setWindows((all) => ({ ...all, [event.appId]: event.view }));
       else if (event.type === "pointer") setPointers((all) => ({ ...all, [event.appId]: { x: event.x, y: event.y, at: Date.now() } }));
       else if (event.type === "ask") setAsks((all) => [...all, event.ask]);
       else if (event.type === "ask-closed") setAsks((all) => all.filter((ask) => ask.id !== event.id));
@@ -77,7 +77,7 @@ export function App() {
           {selected.kind === "web" ? (
             <WebPanel app={selected} state={web[selected.id]} covered={dialog !== null} />
           ) : (
-            <DesktopPanel key={`panel-${selected.id}`} app={selected} window={windows[selected.id] ?? null} pointer={pointers[selected.id]} />
+            <DesktopPanel key={`panel-${selected.id}`} app={selected} view={windows[selected.id]} pointer={pointers[selected.id]} />
           )}
         </>
       ) : (

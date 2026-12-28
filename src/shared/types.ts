@@ -51,6 +51,12 @@ export interface DesktopWindow {
   height: number;
 }
 
+/** 一个桌面应用正在操作的窗口，和它开着的所有窗口 */
+export interface DesktopView {
+  current: DesktopWindow | null;
+  windows: DesktopWindow[];
+}
+
 export interface DesktopPermissions {
   accessibility: boolean;
   screenRecording: boolean;
@@ -131,7 +137,7 @@ export type MainEvent =
   | { type: "agent"; appId: string; state: AgentState }
   | { type: "ask"; ask: PermissionAsk }
   | { type: "ask-closed"; id: string }
-  | { type: "window"; appId: string; window: DesktopWindow | null }
+  | { type: "window"; appId: string; view: DesktopView }
   /** agent 刚点的位置，x、y 是相对窗口的 0 到 1 */
   | { type: "pointer"; appId: string; x: number; y: number };
 
@@ -150,7 +156,11 @@ export interface GrimaudApi {
   /** 打开系统设置和授权悬浮窗 */
   guidePermissions(): Promise<void>;
   installedApps(): Promise<InstalledApp[]>;
-  openDesktopApp(id: string): Promise<DesktopWindow | null>;
+  /** 应用没开就在后台打开它 */
+  openDesktopApp(id: string): Promise<DesktopView>;
+  /** 只重新看一遍有哪些窗口 */
+  refreshDesktopApp(id: string): Promise<DesktopView>;
+  switchDesktopWindow(id: string, windowId: string): Promise<DesktopView>;
   focusDesktopApp(id: string): Promise<void>;
 
   agentState(id: string): Promise<AgentState>;

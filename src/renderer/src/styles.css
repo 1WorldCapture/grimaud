@@ -66,6 +66,7 @@ input:not([type="checkbox"]), textarea, select { width: 100%; border: 1px solid 
 .toolbar > * { -webkit-app-region: no-drag; }
 .toolbar input { flex: 1; }
 .window-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.window-picker { width: 180px; flex: none; }
 .loading { width: 8px; height: 8px; border-radius: 50%; }
 .loading.on { background: var(--accent); animation: pulse 1s infinite alternate; }
 .slot { flex: 1; min-height: 0; }

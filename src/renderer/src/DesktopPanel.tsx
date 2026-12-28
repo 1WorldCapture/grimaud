@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DesktopAppConfig, DesktopPermissions, DesktopWindow } from "../../shared/types";
+import type { DesktopAppConfig, DesktopPermissions, DesktopView, DesktopWindow } from "../../shared/types";
 import type { Pointer } from "./App";
 
 const api = window.grimaud;
 
-export function DesktopPanel({ app, window: shown, pointer }: { app: DesktopAppConfig; window: DesktopWindow | null; pointer: Pointer | undefined }) {
+export function DesktopPanel({ app, view: latest, pointer }: { app: DesktopAppConfig; view: DesktopView | undefined; pointer: Pointer | undefined }) {
   const [permissions, setPermissions] = useState<DesktopPermissions | null>(null);
-  const [current, setCurrent] = useState<DesktopWindow | null>(shown);
+  const [{ current, windows }, setView] = useState<DesktopView>(latest ?? { current: null, windows: [] });
   const [problem, setProblem] = useState("");
   const [opening, setOpening] = useState(false);
   const ready = permissions?.accessibility && permissions.screenRecording;
@@ -16,8 +16,8 @@ export function DesktopPanel({ app, window: shown, pointer }: { app: DesktopAppC
     setProblem("");
     try {
       const found = await api.openDesktopApp(app.id);
-      setCurrent(found);
-      if (!found) setProblem(`${app.name} 没有打开的窗口`);
+      setView(found);
+      if (!found.current) setProblem(`${app.name} 没有打开的窗口`);
     } catch (error) {
       setProblem(message(error));
     } finally {
@@ -32,13 +32,37 @@ export function DesktopPanel({ app, window: shown, pointer }: { app: DesktopAppC
     if (ready) void open();
   }, [ready, open]);
   useEffect(() => {
-    if (shown) setCurrent(shown);
-  }, [shown]);
+    if (latest) setView(latest);
+  }, [latest]);
+  // 标题会变，窗口也会开开关关，隔一会儿看一次；有变化时主进程会发事件过来
+  useEffect(() => {
+    if (!ready) return;
+    const timer = setInterval(() => void api.refreshDesktopApp(app.id).catch(() => {}), 2000);
+    return () => clearInterval(timer);
+  }, [ready, app.id]);
+
+  const choose = (windowId: string) =>
+    api.switchDesktopWindow(app.id, windowId).then(
+      (found) => {
+        setProblem("");
+        setView(found);
+      },
+      (error: unknown) => setProblem(message(error)),
+    );
 
   return (
     <main className="panel">
       <div className="toolbar">
         <span className="window-title">{current?.title || app.name}</span>
+        {windows.length > 1 && (
+          <select className="window-picker" aria-label="选择窗口" value={current?.windowId} onChange={(event) => void choose(event.target.value)}>
+            {windows.map((item, index) => (
+              <option key={item.windowId} value={item.windowId}>
+                {index + 1}. {item.title || "没有标题"}
+              </option>
+            ))}
+          </select>
+        )}
         <button onClick={() => void open()} disabled={!ready || opening}>
           重新连接
         </button>
