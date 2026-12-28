@@ -5,7 +5,7 @@ import { idle, inPage, launch, send, until } from "./harness.mjs";
 
 const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body>${body}</body>`;
 
-async function startSite() {
+export async function startSite() {
   const seen = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url, "http://site");
@@ -29,7 +29,7 @@ async function startSite() {
   return { base: `http://127.0.0.1:${server.address().port}`, port: server.address().port, seen, close: () => server.close() };
 }
 
-async function addWeb(ui, url, name) {
+export async function addWeb(ui, url, name) {
   await ui.locator(".dock-add").click();
   await ui.getByLabel("网址", { exact: true }).last().fill(url);
   await ui.getByLabel("名称（可不填）").fill(name);

@@ -46,9 +46,10 @@ export async function launchBundle(modelUrl) {
   return openBundle({ GRIMAUD_DATA_DIR: data, GRIMAUD_API_KEY: "test-key" });
 }
 
-export async function openBundle(env) {
+const defaultBundle = () => process.env.GRIMAUD_APP ?? join(root, `dist/mac${process.arch === "arm64" ? "-arm64" : ""}/Grimaud.app`);
+
+export async function openBundle(env, bundle = defaultBundle()) {
   const port = await freePort();
-  const bundle = process.env.GRIMAUD_APP ?? join(root, `dist/mac${process.arch === "arm64" ? "-arm64" : ""}/Grimaud.app`);
   execFileSync("/usr/bin/open", [
     "-n",
     ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
@@ -68,7 +69,10 @@ export async function openBundle(env) {
     await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 10_000))]);
     await new Promise((resolve) => setTimeout(resolve, 1000));
   };
-  return { ui, close };
+  /** 应用里打开的内嵌网页 */
+  const embedded = (urlPart) =>
+    until(() => browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().includes(urlPart)), `内嵌网页 ${urlPart}`);
+  return { ui, embedded, close };
 }
 
 /** 在内嵌网页里执行一段代码 */

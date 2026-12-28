@@ -42,6 +42,8 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 - 发消息、付款、删除这类操作，靠提示词要求 agent 先确认，**没有代码层面的强制拦截**。
 - API key 用系统钥匙串加密，只发给它对应的服务，换了地址要重新填。
 - 后台操作失败时不会自动改成前台操作。
+- 登录状态（cookie）存在 `~/Library/Application Support/Grimaud`，重启、改代码、重新打包都不会丢。它**没有加密**，这台电脑上以你的身份运行的程序都能读到。正式发布、有固定签名后应该打开 Electron 的 cookie 加密。
+- 所有自动测试都用单独的临时数据目录，不碰你的登录。
 
 ## 已知限制
 
@@ -61,5 +63,6 @@ npm run typecheck
 npm test                          # 单元测试
 npm run test:e2e web              # 网页；模型回复是假的，其余都是真的
 npm run pack:dev && node test/e2e/run.mjs desktop   # 桌面软件，只能在 Mac 上跑，会短暂打开 TextEdit 和 Finder
+node test/e2e/run.mjs repack      # 重新打包后登录还在；用单独的临时包，不影响正在用的 Grimaud.app
 node test/e2e/run.mjs real        # 用你在 Grimaud 里填好的真实模型，会花一点额度
 ```
