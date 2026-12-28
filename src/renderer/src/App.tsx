@@ -95,6 +95,8 @@ export function App() {
           onAdded={(app) => {
             setDialog(null);
             select(app.id);
+            // 加 Mac 软件时缺授权就直接弹出授权悬浮窗，不用再去找按钮；授权齐了什么也不做
+            if (app.kind === "desktop") void api.guidePermissions().catch((error: unknown) => console.error(error));
           }}
         />
       )}

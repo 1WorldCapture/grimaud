@@ -62,6 +62,7 @@ export function DesktopPanel({ app, window: shown, pointer }: { app: DesktopAppC
 }
 
 function Permissions({ value, onChange }: { value: DesktopPermissions; onChange: (value: DesktopPermissions) => void }) {
+  const [problem, setProblem] = useState("");
   // 用户在系统设置里打开后，这里自动跟上
   useEffect(() => {
     const timer = setInterval(() => void api.desktopPermissions(false).then(onChange), 1500);
@@ -74,10 +75,11 @@ function Permissions({ value, onChange }: { value: DesktopPermissions; onChange:
       <p>{value.screenRecording ? "已授权" : "未授权"}：屏幕录制，用来显示窗口画面</p>
       <p>会打开系统设置，旁边有个悬浮窗，把里面的 Grimaud 图标拖进列表就行。</p>
       <div className="row">
-        <button className="primary" onClick={() => void api.guidePermissions()}>
+        <button className="primary" onClick={() => api.guidePermissions().then(() => setProblem(""), (error: unknown) => setProblem(message(error)))}>
           去授权
         </button>
       </div>
+      {problem && <p className="error-text">没能打开授权悬浮窗：{problem}</p>}
     </div>
   );
 }
