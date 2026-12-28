@@ -45,7 +45,7 @@ export class WebViews {
     });
     const contents = view.webContents;
     this.views.set(app.id, view);
-    this.fits.set(app.id, new PageFit(contents));
+    this.fits.set(app.id, new PageFit(contents, () => this.size.width));
     this.window.contentView.addChildView(view);
     this.layout();
 

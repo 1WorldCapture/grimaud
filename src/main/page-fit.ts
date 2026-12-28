@@ -43,7 +43,14 @@ const MEASURE = `(() => {
 export class PageFit {
   private timers: NodeJS.Timeout[] = [];
 
-  constructor(private readonly contents: WebContents) {
+  /**
+   * panelWidth 是面板真正的宽度。不能用页面自己报的：没显示的网页可能还没按新宽度排版，
+   * 而同一网站的几个应用共用一个缩放比例，一个算错就会带歪另一个。
+   */
+  constructor(
+    private readonly contents: WebContents,
+    private readonly panelWidth: () => number,
+  ) {
     // 很多网页载入后还会再排一次版，隔一会儿多量几次
     contents.on("did-stop-loading", () => this.schedule(100, 1500, 4000));
     contents.on("did-navigate-in-page", () => this.schedule(500, 2000));
@@ -69,13 +76,18 @@ export class PageFit {
 
     const { inner, need } = (await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: MEASURE }])) as { inner: number; need: number };
     if (contents.isDestroyed() || parseWebUrl(contents.getURL())?.host !== host) return;
+    if (contents.getZoomFactor() !== zoom) return this.again(rounds);
     if (need > inner + 1) needs.set(host, need);
     const known = needs.get(host);
-    const next = known ? fitZoom(inner * zoom, known) : 1;
+    const next = known ? fitZoom(this.panelWidth(), known) : 1;
     if (Math.abs(next - zoom) <= 0.005) return;
     applied.set(host, next);
     contents.setZoomFactor(next);
     // 缩小后页面会重新排版，可能又露出一点，再量一次
+    this.again(rounds);
+  }
+
+  private again(rounds: number): void {
     setTimeout(() => void this.fit(rounds - 1).catch(() => {}), 300);
   }
 }
