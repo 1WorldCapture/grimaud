@@ -41,9 +41,12 @@ export class Desktop {
     if (process.platform !== "darwin") return null;
     const driver = await this.load();
     const [{ apps }, { windows }] = await Promise.all([driver.listApps({} as never), driver.listWindows({} as never)]);
-    const pid = apps.find((item) => item.running && item.bundleId === "com.apple.systempreferences")?.pid;
-    const found = windows.find((window) => pid !== undefined && window.pid === pid && window.bounds.width > 400 && window.bounds.height > 300);
-    if (!found) return null;
+    const settings = apps.filter((item) => item.bundleId === "com.apple.systempreferences");
+    const names = new Set(["System Settings", "系统设置", "系統設定", ...settings.map((item) => item.name)]);
+    const pids = new Set(settings.filter((item) => item.running).map((item) => item.pid));
+    const mine = (window: WindowInfo) => (window.pid !== undefined && pids.has(window.pid)) || names.has(window.appName);
+    const found = windows.find((window) => mine(window) && window.bounds.width > 400 && window.bounds.height > 300);
+    if (!found) throw new Error(`没找到系统设置窗口：${settings.length} 个匹配的应用，${windows.filter(mine).length} 个匹配的窗口，共 ${windows.length} 个窗口`);
     const { x, y, width, height } = found.bounds;
     return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
   }

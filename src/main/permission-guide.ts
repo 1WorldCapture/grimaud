@@ -24,6 +24,7 @@ export class PermissionGuide {
   private window: BrowserWindow | null = null;
   private timer: NodeJS.Timeout | null = null;
   private step: PermissionKind | null = null;
+  private lastProblem = "";
   private icon: NativeImage | null = null;
   /** Grimaud.app 本身的路径 */
   private readonly bundle = resolve(process.execPath, "../../..");
@@ -130,7 +131,12 @@ export class PermissionGuide {
 
   /** 贴着系统设置窗口的下边走；找不到它就留在屏幕下方。 */
   private async follow(): Promise<void> {
-    const target = await this.desktop.systemSettingsBounds().catch(() => null);
+    const target = await this.desktop.systemSettingsBounds().catch((error: unknown) => {
+      // 系统设置刚打开时会短暂找不到窗口，同样的原因只记一次
+      if (String(error) !== this.lastProblem) console.error("授权悬浮窗没法贴着系统设置：", error);
+      this.lastProblem = String(error);
+      return null;
+    });
     if (!target || !this.window) return;
     const area = screen.getDisplayMatching(target).workArea;
     const x = Math.round(target.x + (target.width - SIZE.width) / 2);
