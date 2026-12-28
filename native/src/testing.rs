@@ -129,7 +129,21 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let input = if command == "mark" { ime::Input::Mark(rest.into()) } else { ime::Input::Commit(rest.into()) };
             window.update(cx, |_, window, _| ime::send(window, input)).map_err(fail)??;
         }
-        "field" => return ime::focused_field(),
+        "field" => {
+            let field = ime::focused_field()?;
+            if !field.is_null() {
+                return Ok(field);
+            }
+            // 没有回答时说清楚卡在哪：窗口不在最前面，还是我们自己没报告焦点
+            return window
+                .update(cx, |_, window, _| {
+                    let tree: Value =
+                        window.debug_a11y_tree_json().and_then(|tree| serde_json::from_str(&tree).ok()).unwrap_or_default();
+                    let focus = tree["gpui_focus"].as_str().map(|id| tree["nodes"][id].clone());
+                    json!({ "role": null, "active": window.is_window_active(), "focus": focus })
+                })
+                .map_err(fail);
+        }
         "key" => {
             let keystroke = Keystroke::parse(rest).map_err(fail)?;
             let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;

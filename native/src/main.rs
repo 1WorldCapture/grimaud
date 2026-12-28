@@ -153,7 +153,8 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         display_id: screen.map(|screen| screen.id()),
         window_min_size: Some(size(px(900.), px(560.))),
         window_background: gpui_web::window_background(),
-        focus: !options.background,
+        // 先不抢焦点，等窗口建好再激活（见下面）
+        focus: false,
         titlebar: Some(TitlebarOptions {
             title: Some("Grimaud".into()),
             appears_transparent: true,
@@ -188,7 +189,10 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         }
     })
     .detach();
+    // GPUI 建好窗口之后才接上辅助功能。要是建窗口时就拿到焦点，辅助功能会错过这一次，
+    // 一直以为窗口不在最前面，语音输入软件就认不出输入框
     if !options.background {
+        window.update(cx, |_, window, _| window.activate_window())?;
         cx.activate(true);
     }
     Ok(())
