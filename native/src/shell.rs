@@ -63,6 +63,8 @@ pub struct Shell {
     fetching: Option<Task<()>>,
     /// 正在拖的应用松手后会放到哪里
     drop: Option<Place>,
+    /// 应用栏的右键菜单正开着
+    menu: Option<Subscription>,
     resizing: bool,
     focus: FocusHandle,
     dialog: Option<Subscription>,
@@ -97,6 +99,7 @@ impl Shell {
             icons: HashMap::new(),
             fetching: None,
             drop: None,
+            menu: None,
             resizing: false,
             focus: cx.focus_handle(),
             dialog: None,

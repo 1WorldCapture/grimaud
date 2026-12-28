@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
     v_flex,
 };
@@ -93,6 +93,25 @@ fn menu_item(
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
         shell.update(cx, |shell, cx| run(shell, &id, window, cx)).ok();
     })
+}
+
+/// 停在上面时的提示。右键菜单开着时不出来，免得盖住菜单
+fn tip(text: impl Into<SharedString>, shell: WeakEntity<Shell>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |window, cx| {
+        // 右键之前就在等着出来的那次，GPUI 不会取消，所以到出来时再看
+        if shell.read_with(cx, |shell, _| shell.menu.is_some()).unwrap_or_default() {
+            return cx.new(|_| EmptyView).into();
+        }
+        Tooltip::new(text.clone()).build(window, cx)
+    }
+}
+
+/// 记住这个菜单正开着
+fn track_menu(shell: &WeakEntity<Shell>, cx: &mut Context<PopupMenu>) {
+    let menu = cx.entity();
+    let on_close = |shell: &mut Shell, _, _: &DismissEvent, _: &mut Context<Shell>| shell.menu = None;
+    shell.update(cx, |shell, cx| shell.menu = Some(cx.subscribe(&menu, on_close))).ok();
 }
 
 impl Shell {
@@ -250,10 +269,9 @@ impl Shell {
     }
 
     /// 图标加一行名字；名字放不下时，停在上面能看到全名
-    fn labeled(&self, id: &str, name: &str, tile: Div, apps: &[String], selected: bool, cx: &App) -> Stateful<Div> {
+    fn labeled(&self, id: &str, name: &str, tile: Div, apps: &[String], selected: bool, cx: &Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let full: SharedString = name.to_string().into();
-        let icon = tile.relative().when_some(self.badge(apps, cx), |this, (tip, color)| {
+        let icon = tile.relative().when_some(self.badge(apps, cx), |this, (text, color)| {
             this.child(
                 div()
                     .id("badge")
@@ -265,7 +283,7 @@ impl Shell {
                     .border_2()
                     .border_color(theme.sidebar)
                     .bg(color)
-                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)),
+                    .tooltip(tip(text, cx.weak_entity())),
             )
         });
         v_flex()
@@ -287,7 +305,7 @@ impl Shell {
             .child(
                 div().w_full().px(px(1.)).text_center().truncate().text_size(px(10.5)).line_height(px(14.)).child(name.to_string()),
             )
-            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+            .tooltip(tip(name.to_string(), cx.weak_entity()))
     }
 
     fn app_slot(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -297,7 +315,8 @@ impl Shell {
         let target = id.to_string();
         let slot = self.slot(id, view, cx).on_click(cx.listener(move |this, _, window, cx| this.select(&target, window, cx)));
         let (shell, id) = (cx.weak_entity(), id.to_string());
-        let menu = slot.context_menu(move |menu, _, _| {
+        let menu = slot.context_menu(move |menu, _, cx| {
+            track_menu(&shell, cx);
             menu.item(menu_item("打开", &shell, &id, |shell, id, window, cx| shell.select(id, window, cx)))
                 .separator()
                 .item(menu_item("删除", &shell, &id, |shell, id, window, cx| shell.confirm_remove(id, window, cx)))
@@ -328,7 +347,7 @@ impl Shell {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(group.name.clone()),
                 )
-                .tooltip(|window, cx| Tooltip::new("点一下收起").build(window, cx))
+                .tooltip(tip("点一下收起", cx.weak_entity()))
         } else {
             let selected = self.selected.as_ref().is_some_and(|app| group.apps.contains(app));
             let tile = self.tile(&id).map(|tile| tile.view(cx)).unwrap_or_else(div);
@@ -342,7 +361,8 @@ impl Shell {
             cx.notify();
         }));
         let shell = cx.weak_entity();
-        let header = header.context_menu(move |menu, _, _| {
+        let header = header.context_menu(move |menu, _, cx| {
+            track_menu(&shell, cx);
             menu.item(menu_item("重命名", &shell, &id, |shell, id, window, cx| shell.name_group(id, window, cx))).item(menu_item(
                 "解散这个组",
                 &shell,
