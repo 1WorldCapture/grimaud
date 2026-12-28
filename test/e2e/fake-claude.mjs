@@ -7,13 +7,22 @@ import { createServer } from "node:http";
 export async function startFakeClaude() {
   const requests = [];
   let script = [];
+  let failure = null;
   const server = createServer(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     requests.push(body);
     const step = script.shift() ?? [{ type: "text", text: "脚本用完了" }];
-    const blocks = typeof step === "function" ? step(body) : step;
+    let blocks;
+    try {
+      blocks = typeof step === "function" ? step(body) : step;
+    } catch (error) {
+      // 断言失败时让这一轮正常结束，测试才能收尾；错误由 check() 抛出
+      failure ??= error;
+      script = [];
+      blocks = [{ type: "text", text: "测试断言失败" }];
+    }
     response.writeHead(200, { "content-type": "text/event-stream" });
     const send = (event) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     send({
@@ -36,7 +45,10 @@ export async function startFakeClaude() {
     response.end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests, play: (steps) => (script = [...steps]), close: () => server.close() };
+  const check = () => {
+    if (failure) throw failure;
+  };
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, play: (steps) => (script = [...steps]), check,  close: () => server.close() };
 }
 
 export const say = (text) => ({ type: "text", text });

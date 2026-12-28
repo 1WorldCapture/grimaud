@@ -24,6 +24,8 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 
 用 `npm run dev` 启动时，macOS 会把权限算在启动它的终端名下，范围太大。打包用的是本机临时签名，重新打包后要重新授权。
 
+开发时用 `npm run pack:dev`：打出来的只是外壳，代码从仓库的 `out/` 加载，之后改代码只要 `npm run build`，不用重新授权。能改这个仓库的程序也就能用到 Grimaud 的系统权限，所以只用于开发。
+
 ## 怎么工作
 
 - **网页**：Electron 内嵌的 Chromium（`src/main/web-views.ts`）。所有应用共用一个 profile，登录一次处处可用。agent 干活时才通过 Chrome 调试接口连上页面（`src/main/browser-toolset.ts`）。
@@ -40,7 +42,7 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 ## 已知限制
 
 - Google 登录还没有用真实账号验证过。
-- 桌面软件部分（后台操作、窗口画面、系统授权）还没有在 Mac 上跑过，只在 Linux 上验证了接口能通。
+- 桌面软件的窗口画面和系统授权已在 Mac 上验证，后台操作还没有。
 - 每个网页应用只有一个标签页。登录弹窗能用，但 agent 看不到弹窗里的内容。
 - agent 读不到跨域 iframe 的结构，只能看截图按坐标点。
 - 窗口最小化后没有画面。
@@ -52,5 +54,5 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 npm run typecheck
 npm test                          # 单元测试
 npm run test:e2e web              # 网页；模型回复是假的，其余都是真的
-npm run pack && node test/e2e/run.mjs desktop   # 桌面软件，只能在 Mac 上跑，会短暂打开 TextEdit 和 Finder
+npm run pack:dev && node test/e2e/run.mjs desktop   # 桌面软件，只能在 Mac 上跑，会短暂打开 TextEdit 和 Finder
 ```

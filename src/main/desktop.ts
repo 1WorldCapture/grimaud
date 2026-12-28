@@ -36,6 +36,7 @@ export type PointerListener = (x: number, y: number) => void;
 /** 整个进程只能有一个 Cua Driver 运行时，所有桌面应用共用。 */
 export class Desktop {
   private driver: Promise<CuaDriverLike> | null = null;
+  private accepted: Promise<Map<string, Set<string>>> | null = null;
 
   private load(): Promise<CuaDriverLike> {
     this.driver ??= import("@trycua/cua-driver").then(({ CuaDriver }) =>
@@ -109,6 +110,18 @@ export class Desktop {
     else if (window) await this.call("bring_to_front", { pid: window.pid, window_id: Number(window.windowId) });
   }
 
+  /**
+   * 在后台执行一个操作。各平台、各工具接受的参数不一样（Mac 的 set_value 就不收 delivery_mode），
+   * 所以先查驱动自己公布的参数表。
+   */
+  async act(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    this.accepted ??= this.load().then(async (driver) => {
+      const { tools } = JSON.parse(await driver.listToolsJson()) as { tools: { name: string; inputSchema?: { properties?: object } }[] };
+      return new Map(tools.map((tool) => [tool.name, new Set(Object.keys(tool.inputSchema?.properties ?? {}))]));
+    });
+    return this.call(name, { ...args, ...backgroundArgs(name, (await this.accepted).get(name)) });
+  }
+
   async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
     const result = await (await this.load()).callTool(name, JSON.stringify(args));
     if (result.isError) throw new ToolError(result.text || result.errorCode || `${name} 失败`);
@@ -118,6 +131,15 @@ export class Desktop {
   async shutdown(): Promise<void> {
     await (await this.driver)?.shutdown();
   }
+}
+
+/** 只走辅助功能接口的工具：没有前台方式，所以不收 delivery_mode 也不会抢焦点。 */
+const ALWAYS_BACKGROUND = new Set(["set_value", "invoke_menu"]);
+
+export function backgroundArgs(name: string, accepted: Set<string> | undefined): { delivery_mode?: "background" } {
+  if (accepted?.has("delivery_mode")) return { delivery_mode: "background" };
+  if (accepted && ALWAYS_BACKGROUND.has(name)) return {};
+  throw new ToolError(`Cua Driver 的 ${name} 不能指定后台方式，为免抢走用户的焦点，没有执行`);
 }
 
 /** 一个桌面应用当前正在看、正在操作的窗口。画面和操作都跟着它走。 */
@@ -200,7 +222,7 @@ export class WindowSession {
    */
   private async act(name: string, args: Record<string, unknown>): Promise<string> {
     const target = await this.target();
-    const result = await this.desktop.call(name, { ...target, delivery_mode: "background", ...args });
+    const result = await this.desktop.act(name, { ...target, ...args });
     // 按元素点击时坐标由驱动算出，从结果里取出来，好在画面上标出位置
     const hit = /window_point=\(([\d.]+), ([\d.]+)\)/.exec(result.text);
     if (hit && args["x"] === undefined && this.image.width > 0) {

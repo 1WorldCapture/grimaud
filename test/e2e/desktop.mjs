@@ -110,7 +110,7 @@ export async function run(shots) {
     await ui.getByRole("button", { name: "允许", exact: true }).click();
 
     // 整个过程里最前面的应用一直没变
-    const fronts = new Set();
+    const fronts = new Set([front()]);
     const watch = setInterval(() => fronts.add(front()), 200);
     await ui.locator(".message.agent, .message.error").last().waitFor({ timeout: 60_000 });
     await idle(ui);
@@ -119,9 +119,10 @@ export async function run(shots) {
       await ui.screenshot({ path: `${shots}/desktop.png` });
       sh("screencapture", "-x", `${shots}/desktop-screen.png`);
     }
-    assert.equal(await ui.locator(".message.agent").last().innerText(), "写好了", await ui.locator(".messages").innerText());
     console.log("操作期间在最前面的应用：", [...fronts]);
-    assert.equal(fronts.size, 1, "没有抢走焦点");
+    claude.check();
+    assert.equal(await ui.locator(".message.agent").last().innerText(), "写好了", await ui.locator(".messages").innerText());
+    assert.deepEqual([...fronts], ["com.apple.finder"], "没有抢走焦点");
 
     const after = await until(async () => {
       const seen = await frame();
