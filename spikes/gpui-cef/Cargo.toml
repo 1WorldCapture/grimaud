@@ -1,0 +1,31 @@
+[package]
+name = "grimaud-spike"
+version = "0.0.1"
+edition = "2024"
+publish = false
+default-run = "grimaud-spike"
+
+[features]
+default = ["cef"]
+cef = ["gpui_web/cef"]
+# 只做类型检查，不下载 Chromium（Linux 上用）
+dox = ["gpui_web/dox"]
+
+[dependencies]
+gpui_web = { git = "https://github.com/uxsoft/gpui-web", rev = "246009e", default-features = false }
+gpui-kit = "=0.7.1"
+gpui = { package = "gpui-pre", version = "=0.3.8" }
+serde_json = "1"
+async-channel = "2"
+raw-window-handle = "0.6"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSRange", "NSGeometry"] }
+dispatch2 = "0.3"
+cef = { version = "=154.5.0", default-features = false, features = ["build-util"] }
+semver = "1"
+
+[profile.release]
+debug = 1

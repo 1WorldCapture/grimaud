@@ -1,0 +1,33 @@
+# 原生外壳小样（GPUI + CEF）
+
+只为回答一个问题：Grimaud 的外壳要不要从 Electron 换成原生界面。不是产品代码，不合并到 main。
+
+- 界面：[GPUI](https://www.gpui.rs) + [GPUI Kit](https://github.com/longbridge/gpui-kit)（Apache-2.0）
+- 网页：[gpui-web](https://github.com/uxsoft/gpui-web)（Apache-2.0，锁定提交 246009e），把 CEF 154 接进 GPUI。网页在 GPUI 下面的一层，GPUI 在上面留洞，所以界面可以浮在网页上
+- 没有接 agent 和桌面软件
+
+## 打包和运行（只支持 Mac）
+
+需要 Rust、cmake、ninja、Xcode。第一次会下载约 500MB 的 Chromium。
+
+```bash
+./pack.sh 0.0.1 dist
+open dist/grimaud-spike.app
+```
+
+数据在 `~/Library/Application Support/Grimaud Spike`，应用标识是 `com.grimaud.spike`，都和正式的 Grimaud 分开。
+
+## 测试
+
+```bash
+./pack.sh 0.0.1 dist/a && ./pack.sh 0.0.2 dist/b
+node test/check.mjs dist/a/grimaud-spike.app dist/b/grimaud-spike.app   # 登录保留、地址栏、中文输入
+node test/perf.mjs dist/a/grimaud-spike.app <Grimaud.app>               # 和 Electron 版比性能，会反复弹窗口
+```
+
+测试只访问本机测试网页，性能测试另外打开三个公开网页，都不碰 Google。自动测试通过控制口操作（`--control 端口`，只听本机，平时不开）。
+
+## 已知的安全欠账
+
+- gpui-web 关掉了 Chromium 的沙盒。正式使用前必须打开。
+- cookie 用的是固定的假钥匙串密钥，等于没有加密。正式发布、有固定签名后要改。
