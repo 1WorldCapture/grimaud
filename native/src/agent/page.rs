@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::ax_tree::{Node, Options, Refs, render};
 use super::keys::{bits, key_events, parse_keys, parse_modifiers};
-use super::tools::{Output, ToolDef, int_arg, number_arg, text_arg};
+use super::tools::{Output, Picture, ToolDef, int_arg, number_arg, text_arg, wait};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
 
 const MAX_SCREENSHOT_EDGE: f64 = 1568.;
@@ -141,12 +141,7 @@ pub fn definitions() -> Vec<ToolDef> {
             &["direction"],
         ),
         ToolDef::new("hover", "把鼠标移到一个元素上。", json!({ "ref": reference }), &["ref"]),
-        ToolDef::new(
-            "wait",
-            "等几秒，让页面或软件反应过来。",
-            json!({ "seconds": { "type": "integer", "minimum": 0, "maximum": 30 } }),
-            &["seconds"],
-        ),
+        wait(),
         ToolDef::new("screenshot", "截取页面当前可见的部分。", json!({}), &[]).with_vision(),
         ToolDef::new(
             "click_at",
@@ -349,7 +344,7 @@ impl PageDriver {
         let data = shot["data"].as_str().unwrap_or_default().to_string();
         let image = cx.background_spawn(async move { shrink(&data, size) }).await.map_err(|error| format!("截图失败：{error:#}"))?;
         self.scale = scale;
-        Ok(Output { text: String::new(), image: Some(image) })
+        Ok(Output { text: String::new(), image: Some(Picture { data: image, mime_type: "image/jpeg".into() }) })
     }
 
     fn node(&self, name: &str) -> Result<i64, String> {

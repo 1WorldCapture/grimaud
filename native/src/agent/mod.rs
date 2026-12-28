@@ -9,6 +9,7 @@ pub mod models;
 mod page;
 mod prompt;
 mod tools;
+pub mod window;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -17,9 +18,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use async_channel::{Receiver, Sender};
 use gpui_kit::*;
+use futures::FutureExt as _;
 use gpui_web::WebView;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,11 +36,21 @@ use self::models::{Api, Models, RUNTIME, Ready};
 use self::page::PageDriver;
 pub use self::page::Rules;
 use self::tools::{Call, Output, RemoteTool, text_arg};
+use self::window::WindowSession;
+use crate::desktop::Permissions;
 use crate::policy::host_of;
 use crate::store::{App as AppConfig, read_json, write_json};
 
 const MAX_STEPS: usize = 80;
 const DENIED: &str = "用户没有允许访问这个网站，请不要重试";
+const NOT_APPROVED: &str = "用户没有允许这次操作，请不要重试";
+
+/// agent 操作的东西，和用户在右侧面板看到的是同一个
+#[derive(Clone)]
+pub enum Stage {
+    Web { view: Entity<WebView>, rules: Rc<Rules> },
+    Desktop(Rc<WindowSession>),
+}
 
 /// 对话里显示的一条
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,8 +86,9 @@ pub struct Agent {
     app: AppConfig,
     dir: PathBuf,
     models: Rc<Models>,
-    view: Entity<WebView>,
-    rules: Rc<Rules>,
+    stage: Stage,
+    /// 用户允许 agent 操作这个桌面软件，退出 Grimaud 前有效
+    approved: bool,
     transcript: Vec<Item>,
     /// 正在写的回复
     streaming: String,
@@ -86,9 +99,9 @@ pub struct Agent {
 impl EventEmitter<Event> for Agent {}
 
 impl Agent {
-    pub fn open(app: AppConfig, dir: PathBuf, models: Rc<Models>, view: Entity<WebView>, rules: Rc<Rules>) -> Result<Self> {
+    pub fn open(app: AppConfig, dir: PathBuf, models: Rc<Models>, stage: Stage) -> Result<Self> {
         let transcript = read_json(&dir.join("transcript.json"))?;
-        Ok(Self { app, dir, models, view, rules, transcript, streaming: String::new(), run: None, ask: None })
+        Ok(Self { app, dir, models, stage, approved: false, transcript, streaming: String::new(), run: None, ask: None })
     }
 
     pub fn transcript(&self) -> &[Item] {
@@ -151,9 +164,7 @@ impl Agent {
         }
         self.add(Item::User(text.clone()), cx);
         self.save();
-        self.rules.set_working(true);
-        // 用户切到别的应用时网页会停止绘制，那样就截不了图
-        self.view.read(cx).set_keep_drawing(true);
+        self.set_working(true, cx);
         let cancel = CancellationToken::new();
         let task = cx.spawn({
             let cancel = cancel.clone();
@@ -162,8 +173,7 @@ impl Agent {
                 this.update(cx, |this, cx| {
                     this.streaming.clear();
                     this.ask = None;
-                    this.rules.set_working(false);
-                    this.view.read(cx).set_keep_drawing(false);
+                    this.set_working(false, cx);
                     if cancel.is_cancelled() {
                         this.add(Item::Error("已停止".into()), cx);
                     } else if let Err(error) = result {
@@ -179,15 +189,34 @@ impl Agent {
         self.run = Some(Run { cancel, _task: task });
     }
 
+    fn set_working(&self, working: bool, cx: &App) {
+        match &self.stage {
+            Stage::Web { view, rules } => {
+                rules.set_working(working);
+                // 用户切到别的应用时网页会停止绘制，那样就截不了图
+                view.read(cx).set_keep_drawing(working);
+            }
+            Stage::Desktop(window) if !working => window.end(),
+            Stage::Desktop(_) => {}
+        }
+    }
+
     async fn work(this: &WeakEntity<Self>, text: String, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
-        let (ready, session, app, view, rules) = this.read_with(cx, |this, _| {
-            (this.models.ready(), this.dir.join("session.json"), this.app.clone(), this.view.clone(), this.rules.clone())
+        let (ready, session, app, stage) = this.read_with(cx, |this, _| {
+            (this.models.ready(), this.dir.join("session.json"), this.app.clone(), this.stage.clone())
         })?;
         let ready = ready.await?;
         let history: Vec<AgentMessage> = read_json(&session)?;
 
         let (calls, incoming) = async_channel::unbounded();
-        let tools = page::definitions()
+        let definitions = match &stage {
+            Stage::Web { .. } => page::definitions(),
+            Stage::Desktop(window) => {
+                Self::begin(this, window, cancel, cx).await?;
+                window::definitions()
+            }
+        };
+        let tools = definitions
             .into_iter()
             .chain(memory::definitions())
             .filter(|def| ready.vision || !def.needs_vision)
@@ -199,11 +228,11 @@ impl Agent {
         let config = loop_config(&ready, steps.clone());
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
 
-        let driver = PageDriver::new(view, rules);
+        let vision = ready.vision;
         // 停止时丢掉这个任务，正在做的一步和等着的提问都跟着停
         let hands = cx.spawn({
             let this = this.clone();
-            async move |cx| handle_calls(this, driver, incoming, cx).await
+            async move |cx| handle_calls(this, stage, vision, incoming, cx).await
         });
         let worker = RUNTIME.spawn({
             let cancel = cancel.clone();
@@ -282,10 +311,46 @@ impl Agent {
         shown.is_ok() && answer.recv().await.unwrap_or(false)
     }
 
+    /// 面板里显示的窗口就是用户要处理的那个，别的窗口要再问
+    async fn begin(this: &WeakEntity<Self>, window: &WindowSession, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
+        ensure!(Permissions::current().ready(), "请先在右侧面板完成系统授权");
+        let name = this.read_with(cx, |this, _| this.app.name.clone())?;
+        let (this, cx) = (this.clone(), cx.clone());
+        let confirm = Rc::new(move |target: crate::desktop::DesktopWindow| {
+            let (this, mut cx) = (this.clone(), cx.clone());
+            let title = format!("允许 agent 查看「{name}」的另一个窗口吗？");
+            let detail = format!("窗口是「{}」。允许后，它的内容会发给你设置的模型服务，agent 也能操作它。", target.label());
+            async move { Self::request(&this, title, detail, &mut cx).await }.boxed_local()
+        });
+        tokio::select! {
+            opened = window.begin(confirm) => opened.map_err(|error| anyhow!(error)),
+            // 打开应用可能要等几秒，停止要马上生效
+            _ = cancel.cancelled() => Ok(()),
+        }
+    }
+
+    /// 操作桌面软件前要用户点头，每次打开 Grimaud 问一次
+    async fn ensure_approved(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<(), String> {
+        let state = this.read_with(cx, |this, _| (this.approved, this.app.name.clone()));
+        let (approved, name) = state.map_err(|_| NOT_APPROVED.to_string())?;
+        if approved {
+            return Ok(());
+        }
+        let title = format!("允许 agent 操作「{name}」吗？");
+        let detail = "它会在后台点击和输入，不占用你的鼠标。这次允许在退出 Grimaud 前有效。".into();
+        if !Self::request(this, title, detail, cx).await {
+            return Err(NOT_APPROVED.into());
+        }
+        this.update(cx, |this, _| this.approved = true).map_err(|_| NOT_APPROVED.to_string())
+    }
+
     /// 去应用以外的网站要用户点头，点过一次就记住
     async fn ensure_host(this: &WeakEntity<Self>, url: &str, cx: &mut AsyncApp) -> Result<(), String> {
         let Some(host) = host_of(url) else { return Err(DENIED.into()) };
-        let Ok((allowed, name)) = this.read_with(cx, |this, _| (this.rules.is_allowed(&host), this.app.name.clone())) else {
+        let Ok((allowed, name)) = this.read_with(cx, |this, _| {
+            let allowed = matches!(&this.stage, Stage::Web { rules, .. } if rules.is_allowed(&host));
+            (allowed, this.app.name.clone())
+        }) else {
             return Err(DENIED.into());
         };
         if allowed {
@@ -297,20 +362,27 @@ impl Agent {
             return Err(DENIED.into());
         }
         this.update(cx, |this, cx| {
-            this.rules.allow(&host);
+            if let Stage::Web { rules, .. } = &this.stage {
+                rules.allow(&host);
+            }
             cx.emit(Event::HostAllowed(host));
         })
         .map_err(|_| DENIED.to_string())
     }
 }
 
+enum Hands {
+    Web(PageHands),
+    Desktop(Rc<WindowSession>),
+}
+
 /// 离开作用域时把页面恢复原样，不管任务是做完还是被停止
-struct Hands {
+struct PageHands {
     driver: PageDriver,
     cx: AsyncApp,
 }
 
-impl Drop for Hands {
+impl Drop for PageHands {
     fn drop(&mut self) {
         let Some(view) = self.driver.attached_view() else { return };
         // 可能正在关窗口，这时不能直接碰界面的状态，排到下一轮
@@ -318,26 +390,56 @@ impl Drop for Hands {
     }
 }
 
-async fn handle_calls(this: WeakEntity<Agent>, driver: PageDriver, calls: Receiver<Call>, cx: &mut AsyncApp) {
+async fn handle_calls(this: WeakEntity<Agent>, stage: Stage, vision: bool, calls: Receiver<Call>, cx: &mut AsyncApp) {
     let Ok(memory) = this.read_with(cx, |this, _| this.dir.join("memory")) else { return };
-    let mut hands = Hands { driver, cx: cx.clone() };
+    let mut hands = match stage {
+        Stage::Web { view, rules } => Hands::Web(PageHands { driver: PageDriver::new(view, rules), cx: cx.clone() }),
+        Stage::Desktop(window) => Hands::Desktop(window),
+    };
     while let Ok(call) = calls.recv().await {
         let result = if call.name.starts_with("memory_") {
             memory::run(&memory, call.name, &call.args).map(Into::into)
+        } else if call.name == "wait" {
+            rest(&call.args, cx).await
         } else {
-            operate(&this, &mut hands.driver, call.name, &call.args, cx).await
+            match &mut hands {
+                Hands::Web(hands) => operate_page(&this, &mut hands.driver, call.name, &call.args, cx).await,
+                Hands::Desktop(window) => operate_window(&this, window, call.name, &call.args, vision, cx).await,
+            }
         };
         call.reply.send(result).await.ok();
     }
 }
 
-/// 每一步之前都看当前页面在不在允许的网站里，用户可能自己把页面切走了。
-async fn operate(this: &WeakEntity<Agent>, driver: &mut PageDriver, name: &str, args: &Value, cx: &mut AsyncApp) -> Result<Output, String> {
-    if name == "wait" {
-        let seconds = tools::number_arg(args, "seconds")?.clamp(0., 30.);
-        cx.background_executor().timer(Duration::from_secs_f64(seconds)).await;
-        return Ok("完成".to_string().into());
+async fn rest(args: &Value, cx: &AsyncApp) -> Result<Output, String> {
+    let seconds = tools::number_arg(args, "seconds")?.clamp(0., 30.);
+    cx.background_executor().timer(Duration::from_secs_f64(seconds)).await;
+    Ok("完成".to_string().into())
+}
+
+async fn operate_window(
+    this: &WeakEntity<Agent>,
+    window: &WindowSession,
+    name: &str,
+    args: &Value,
+    vision: bool,
+    cx: &mut AsyncApp,
+) -> Result<Output, String> {
+    if !window::only_looks(name) {
+        Agent::ensure_approved(this, cx).await?;
     }
+    let executor = cx.background_executor().clone();
+    window.run(name, args, vision, async |time| executor.timer(time).await).await
+}
+
+/// 每一步之前都看当前页面在不在允许的网站里，用户可能自己把页面切走了。
+async fn operate_page(
+    this: &WeakEntity<Agent>,
+    driver: &mut PageDriver,
+    name: &str,
+    args: &Value,
+    cx: &mut AsyncApp,
+) -> Result<Output, String> {
     if name == "navigate" {
         let url = text_arg(args, "url")?;
         if !["back", "forward", "reload"].contains(&url) {

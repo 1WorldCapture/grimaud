@@ -24,18 +24,17 @@ pub enum Surface {
         #[serde(default)]
         allowed_hosts: Vec<String>,
     },
+    Desktop(DesktopApp),
 }
 
-impl App {
-    pub fn url(&self) -> &str {
-        let Surface::Web { url, .. } = &self.surface;
-        url
-    }
-
-    pub fn allowed_hosts(&self) -> &[String] {
-        let Surface::Web { allowed_hosts, .. } = &self.surface;
-        allowed_hosts
-    }
+/// 怎么找到并打开一个桌面软件
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopApp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_path: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,11 +93,15 @@ impl Store {
             "" => host.strip_prefix("www.").unwrap_or(host),
             name => name,
         };
-        let app = App {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.into(),
-            surface: Surface::Web { url: url.to_string(), allowed_hosts: vec![] },
-        };
+        self.add(name, Surface::Web { url: url.to_string(), allowed_hosts: vec![] })
+    }
+
+    pub fn add_desktop(&mut self, name: &str, target: DesktopApp) -> Result<App> {
+        self.add(name, Surface::Desktop(target))
+    }
+
+    fn add(&mut self, name: &str, surface: Surface) -> Result<App> {
+        let app = App { id: uuid::Uuid::new_v4().to_string(), name: name.into(), surface };
         self.apps.push(app.clone());
         self.save_apps()?;
         Ok(app)
@@ -118,8 +121,8 @@ impl Store {
 
     /// 记住用户允许这个应用的 agent 去的网站
     pub fn allow_host(&mut self, id: &str, host: &str) -> Result<()> {
-        let Some(app) = self.apps.iter_mut().find(|app| app.id == id) else { bail!("应用不存在") };
-        let Surface::Web { allowed_hosts, .. } = &mut app.surface;
+        let app = self.apps.iter_mut().find(|app| app.id == id).context("应用不存在")?;
+        let Surface::Web { allowed_hosts, .. } = &mut app.surface else { bail!("这不是网页") };
         if !allowed_hosts.iter().any(|item| item == host) {
             allowed_hosts.push(host.into());
         }
@@ -176,15 +179,19 @@ mod tests {
         store.allow_host(&docs.id, "drive.test").unwrap();
         let apps = Store::open(&root).unwrap().apps;
         assert_eq!((apps.len(), &apps[0].id), (1, &docs.id));
-        assert_eq!(apps[0].allowed_hosts(), ["drive.test"]);
+        let Surface::Web { allowed_hosts, .. } = &apps[0].surface else { panic!() };
+        assert_eq!(allowed_hosts, &["drive.test"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn reads_the_list_the_electron_version_wrote() {
-        let old = r#"[{"kind":"web","id":"1","name":"Gmail","url":"https://mail.google.com/","allowedHosts":["a.test"]}]"#;
+        let old = r#"[{"kind":"web","id":"1","name":"Gmail","url":"https://mail.google.com/","allowedHosts":["a.test"]},
+            {"kind":"desktop","id":"2","name":"文本编辑","bundleId":"com.apple.TextEdit"}]"#;
         let apps: Vec<App> = serde_json::from_str(old).unwrap();
         assert_eq!(apps[0].surface, Surface::Web { url: "https://mail.google.com/".into(), allowed_hosts: vec!["a.test".into()] });
+        let target = DesktopApp { bundle_id: Some("com.apple.TextEdit".into()), launch_path: None };
+        assert_eq!(apps[1].surface, Surface::Desktop(target));
     }
 
     #[test]

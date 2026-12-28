@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::agent::Item;
 use crate::ime;
 use crate::shell::Shell;
+use crate::store::DesktopApp;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -46,7 +47,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
         "status" => return window.update(cx, |_, window, cx| status(shell.read(cx), window, cx)).map_err(fail),
         "eval" => {
             let task = window
-                .update(cx, |_, _, cx| shell.read(cx).panel().map(|panel| panel.read(cx).page().read(cx).evaluate(rest, cx)))
+                .update(cx, |_, _, cx| shell.read(cx).web().map(|panel| panel.read(cx).page().read(cx).evaluate(rest, cx)))
                 .map_err(fail)?
                 .ok_or("没有打开网页")?;
             return task.await;
@@ -70,6 +71,15 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 .map_err(fail)?
                 .map_err(fail)?;
         }
+        // desktop 名字=bundle id
+        "desktop" => {
+            let (name, id) = rest.split_once('=').ok_or("要写 名字=bundle id")?;
+            let target = DesktopApp { bundle_id: (!id.is_empty()).then(|| id.into()), launch_path: None };
+            window
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_desktop(name, target, window, cx)))
+                .map_err(fail)?
+                .map_err(fail)?;
+        }
         "remove" => {
             window
                 .update(cx, |_, window, cx| {
@@ -86,7 +96,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 .update(cx, |_, window, cx| {
                     let shell = shell.read(cx);
                     let focus = match rest {
-                        "page" => shell.panel().map(|panel| panel.read(cx).page().focus_handle(cx)),
+                        "page" => shell.web().map(|panel| panel.read(cx).page().focus_handle(cx)),
                         _ => shell.chat().map(|chat| chat.read(cx).composer().focus_handle(cx)),
                     };
                     if let Some(focus) = focus {
@@ -180,7 +190,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
 }
 
 fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
-    let panel = shell.panel().map(|panel| panel.read(cx));
+    let panel = shell.web().map(|panel| panel.read(cx));
     let page = panel.map(|panel| panel.page().read(cx));
     let chat = shell.chat().map(|chat| chat.read(cx));
     let agent = chat.map(|chat| chat.agent().read(cx));
@@ -203,6 +213,8 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "bar": panel.is_some_and(|panel| panel.bar_is_open()),
         "notice": panel.is_some_and(|panel| panel.has_notice()),
         "address": panel.map(|panel| panel.address().read(cx).value().to_string()),
+        "windows": shell.desktop().map(|panel| panel.read(cx).view().windows.iter().map(|window| window.title.clone()).collect::<Vec<_>>()),
+        "desktopProblem": shell.desktop().and_then(|panel| panel.read(cx).problem().map(str::to_string)),
         "composer": chat.map(|chat| chat.composer().read(cx).value().to_string()),
         "messages": agent.map(|agent| agent.transcript().iter().filter_map(|item| match item {
             Item::User(text) => Some(text.clone()),

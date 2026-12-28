@@ -28,11 +28,26 @@ impl ToolDef {
     }
 }
 
+pub fn wait() -> ToolDef {
+    ToolDef::new(
+        "wait",
+        "等几秒，让页面或软件反应过来。",
+        json!({ "seconds": { "type": "integer", "minimum": 0, "maximum": 30 } }),
+        &["seconds"],
+    )
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Output {
     pub text: String,
-    /// JPEG，base64
-    pub image: Option<String>,
+    pub image: Option<Picture>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Picture {
+    /// base64
+    pub data: String,
+    pub mime_type: String,
 }
 
 impl From<String> for Output {
@@ -80,8 +95,8 @@ impl AgentTool for RemoteTool {
             let text = if output.text.is_empty() { "完成".into() } else { output.text };
             content.push(Content::Text { text });
         }
-        if let Some(data) = output.image {
-            content.push(Content::Image { data, mime_type: "image/jpeg".into() });
+        if let Some(Picture { data, mime_type }) = output.image {
+            content.push(Content::Image { data, mime_type });
         }
         Ok(ToolResult { content, details: Value::Null })
     }

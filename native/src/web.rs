@@ -21,7 +21,6 @@ use crate::agent::Rules;
 use crate::page_fit::{Fits, MEASURE, Measured};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
 use crate::reveal::{BAR_HEIGHT, Reveal};
-use crate::store::App as AppConfig;
 
 pub const PAGE_CONTEXT: &str = "WebPage";
 const NOTICE_TIME: Duration = Duration::from_secs(5);
@@ -42,7 +41,8 @@ pub enum Command {
 }
 
 pub struct WebPanel {
-    app: AppConfig,
+    name: String,
+    home: String,
     view: Entity<WebView>,
     rules: Rc<Rules>,
     /// 网页打开的登录弹窗，保留着才能把结果传回原来的页面
@@ -63,10 +63,18 @@ pub struct WebPanel {
 }
 
 impl WebPanel {
-    pub fn new(app: AppConfig, profile: &Profile, fits: Rc<RefCell<Fits>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let view = cx.new(|cx| WebView::new(profile, app.url(), cx));
+    pub fn new(
+        name: String,
+        home: String,
+        allowed_hosts: Vec<String>,
+        profile: &Profile,
+        fits: Rc<RefCell<Fits>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let view = cx.new(|cx| WebView::new(profile, &home, cx));
         // 只让主页面去普通网页，agent 工作时只能留在允许的网站。弹窗会沿用这条规则，它们常从 about:blank 开始
-        let rules = Rules::new(app.url(), app.allowed_hosts().to_vec());
+        let rules = Rules::new(&home, allowed_hosts);
         view.read(cx).set_navigation_guard({
             let rules = rules.clone();
             move |url| rules.may_go(url)
@@ -83,8 +91,9 @@ impl WebPanel {
             }
         });
         let mut panel = Self {
-            last_host: host_of(app.url()).unwrap_or_default(),
-            app,
+            last_host: host_of(&home).unwrap_or_default(),
+            name,
+            home,
             view: view.clone(),
             rules,
             popup: None,
@@ -224,7 +233,7 @@ impl WebPanel {
             return;
         }
         let buttons: &[&str] = if dialog.kind == DialogKind::Alert { &["好"] } else { &["好", "取消"] };
-        let answer = window.prompt(PromptLevel::Info, &format!("{}的网页说", self.app.name), Some(&dialog.message), buttons, cx);
+        let answer = window.prompt(PromptLevel::Info, &format!("{}的网页说", self.name), Some(&dialog.message), buttons, cx);
         cx.spawn(async move |_, cx| {
             let accept = answer.await == Ok(0);
             view.update(cx, |view, _| view.answer_dialog(accept, None)).ok();
@@ -241,7 +250,7 @@ impl WebPanel {
             Command::Home => {
                 self.gave_up = false;
                 self.close_popup(window, cx);
-                let home = self.app.url().to_string();
+                let home = self.home.clone();
                 self.view.update(cx, |view, _| view.load_url(&home));
             }
             Command::ZoomIn => self.zoom_by(1.1, cx),
@@ -351,7 +360,7 @@ impl WebPanel {
             return;
         }
         self.last_host = host;
-        if self.last_host.is_empty() || is_host_allowed(&self.last_host, self.app.url(), &[]) {
+        if self.last_host.is_empty() || is_host_allowed(&self.last_host, &self.home, &[]) {
             self.notice = None;
             return;
         }
@@ -555,7 +564,7 @@ impl WebPanel {
             .items_center()
             .justify_center()
             .gap_2()
-            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(format!("打不开{}", self.app.name)))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(format!("打不开{}", self.name)))
             .child(reason)
             .child(
                 div()

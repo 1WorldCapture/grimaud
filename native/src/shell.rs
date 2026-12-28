@@ -17,12 +17,14 @@ use gpui_kit::*;
 use gpui_web::{HoleBackground, Profile};
 
 use crate::agent::models::Models;
-use crate::agent::{self, Agent};
+use crate::agent::{self, Agent, Stage};
 use crate::add_app::{AddApp, Submit};
 use crate::chat::{Chat, ChatEvent};
+use crate::desktop::Desktop;
+use crate::desktop_panel::DesktopPanel;
 use crate::page_fit::Fits;
 use crate::settings::{Done, Settings};
-use crate::store::{App as AppConfig, Layout, Store};
+use crate::store::{App as AppConfig, DesktopApp, Layout, Store, Surface};
 use crate::theme::app_icon;
 use crate::web::{Command, WebPanel};
 
@@ -35,14 +37,22 @@ actions!(
     ]
 );
 
+/// 右侧的应用
+#[derive(Clone)]
+enum Panel {
+    Web(Entity<WebPanel>),
+    Desktop(Entity<DesktopPanel>),
+}
+
 pub struct Shell {
     store: Store,
     models: Rc<Models>,
+    desktop: Desktop,
     profile: Profile,
     fits: Rc<RefCell<Fits>>,
     selected: Option<String>,
     chats: HashMap<String, Entity<Chat>>,
-    panels: HashMap<String, Entity<WebPanel>>,
+    panels: HashMap<String, Panel>,
     resizing: bool,
     focus: FocusHandle,
     dialog: Option<Subscription>,
@@ -51,10 +61,11 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(store: Store, models: Rc<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Store, models: Rc<Models>, desktop: Desktop, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
             store,
             models,
+            desktop,
             profile: Profile::default_profile(),
             fits: Rc::default(),
             selected: None,
@@ -90,8 +101,40 @@ impl Shell {
         Some(self.chats.get(id)?.read(cx).agent().read(cx))
     }
 
-    pub fn panel(&self) -> Option<&Entity<WebPanel>> {
+    fn panel(&self) -> Option<&Panel> {
         self.panels.get(self.selected.as_deref()?)
+    }
+
+    pub fn web(&self) -> Option<&Entity<WebPanel>> {
+        match self.panel()? {
+            Panel::Web(panel) => Some(panel),
+            Panel::Desktop(_) => None,
+        }
+    }
+
+    pub fn desktop(&self) -> Option<&Entity<DesktopPanel>> {
+        match self.panel()? {
+            Panel::Desktop(panel) => Some(panel),
+            Panel::Web(_) => None,
+        }
+    }
+
+    fn create_panel(&self, app: &AppConfig, window: &mut Window, cx: &mut Context<Self>) -> (Panel, Stage) {
+        let name = app.name.clone();
+        match app.surface.clone() {
+            Surface::Web { url, allowed_hosts } => {
+                let (profile, fits) = (self.profile.clone(), self.fits.clone());
+                let panel = cx.new(|cx| WebPanel::new(name, url, allowed_hosts, &profile, fits, window, cx));
+                let stage = Stage::Web { view: panel.read(cx).view().clone(), rules: panel.read(cx).rules().clone() };
+                (Panel::Web(panel), stage)
+            }
+            Surface::Desktop(target) => {
+                let desktop = self.desktop.clone();
+                let panel = cx.new(|cx| DesktopPanel::new(&app.id, name, target, desktop, window, cx));
+                let stage = Stage::Desktop(panel.read(cx).session().clone());
+                (Panel::Desktop(panel), stage)
+            }
+        }
     }
 
     /// 应用面板的左边缘
@@ -102,17 +145,17 @@ impl Shell {
 
     pub fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(app) = self.store.get(id).cloned() else { return };
-        if let Some(panel) = self.panel().cloned() {
-            panel.update(cx, |panel, cx| panel.hide_bar(window, cx));
+        match self.panel().cloned() {
+            Some(Panel::Web(panel)) => panel.update(cx, |panel, cx| panel.hide_bar(window, cx)),
+            Some(Panel::Desktop(panel)) if self.selected.as_deref() != Some(id) => panel.update(cx, |panel, _| panel.hide()),
+            _ => {}
         }
         if !self.panels.contains_key(id) {
-            let (profile, fits) = (self.profile.clone(), self.fits.clone());
-            let panel = cx.new(|cx| WebPanel::new(app.clone(), &profile, fits, window, cx));
-            let (view, rules) = (panel.read(cx).view().clone(), panel.read(cx).rules().clone());
-            let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), view, rules) {
+            let (panel, stage) = self.create_panel(&app, window, cx);
+            let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), stage) {
                 Ok(agent) => cx.new(|_| agent),
                 Err(error) => {
-                    panel.update(cx, |panel, cx| panel.close(cx));
+                    close(&panel, cx);
                     return self.report("没能打开这个应用", error, window, cx);
                 }
             };
@@ -140,6 +183,9 @@ impl Shell {
             self.subscriptions.insert(id.into(), vec![on_chat, on_agent, on_change]);
         }
         self.selected = Some(id.into());
+        if let Some(panel) = self.desktop().cloned() {
+            panel.update(cx, |panel, cx| panel.show(window, cx));
+        }
         if self.agent(id, cx).is_some_and(|agent| agent.pending().is_some()) && self.store.layout.chat_collapsed {
             self.toggle_chat(cx);
         }
@@ -149,6 +195,12 @@ impl Shell {
 
     pub fn add_web(&mut self, url: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let app = self.store.add_web(url, name)?;
+        self.select(&app.id, window, cx);
+        Ok(())
+    }
+
+    pub fn add_desktop(&mut self, name: &str, target: DesktopApp, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let app = self.store.add_desktop(name, target)?;
         self.select(&app.id, window, cx);
         Ok(())
     }
@@ -179,7 +231,7 @@ impl Shell {
             return self.report("没能移除", error, window, cx);
         }
         if let Some(panel) = self.panels.remove(id) {
-            panel.update(cx, |panel, cx| panel.close(cx));
+            close(&panel, cx);
         }
         self.chats.remove(id);
         self.subscriptions.remove(id);
@@ -197,9 +249,13 @@ impl Shell {
     }
 
     pub fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| AddApp::new(window, cx));
+        let form = cx.new(|cx| AddApp::new(self.desktop.clone(), window, cx));
         self.dialog = Some(cx.subscribe_in(&form, window, |this, form, submit: &Submit, window, cx| {
-            match this.add_web(&submit.url, &submit.name, window, cx) {
+            let added = match submit {
+                Submit::Web { url, name } => this.add_web(url, name, window, cx),
+                Submit::Desktop { name, target } => this.add_desktop(name, target.clone(), window, cx),
+            };
+            match added {
                 Ok(()) => window.close_all_dialogs(cx),
                 Err(error) => form.update(cx, |form, cx| form.fail(format!("{error:#}"), cx)),
             }
@@ -248,7 +304,7 @@ impl Shell {
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = self.panel().cloned() {
+        if let Some(panel) = self.web().cloned() {
             panel.update(cx, |panel, cx| panel.run(command, window, cx));
         }
     }
@@ -437,6 +493,13 @@ impl Shell {
     }
 }
 
+fn close(panel: &Panel, cx: &mut App) {
+    // 桌面软件的画面随面板一起停
+    if let Panel::Web(panel) = panel {
+        panel.update(cx, |panel, cx| panel.close(cx));
+    }
+}
+
 /// 没有标题栏，所以留几块空白处拖动窗口，双击按系统设置缩放。
 /// 里面不要放按钮：开始拖动后，按钮收不到松开。
 pub fn drag_area(id: &'static str) -> Stateful<Div> {
@@ -467,7 +530,7 @@ impl Render for Shell {
             .text_color(theme.foreground)
             .text_size(px(14.))
             .on_action(on!(OpenAddress, |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if let Some(panel) = this.panel().cloned() {
+                if let Some(panel) = this.web().cloned() {
                     panel.update(cx, |panel, cx| panel.open_address(window, cx));
                 }
             }))
@@ -496,7 +559,10 @@ impl Render for Shell {
                         this.child(div().w(px(layout.chat_width)).h_full().flex_shrink_0().child(chat))
                     })
                     .map(|this| match self.panel().cloned() {
-                        Some(panel) => this.child(div().flex_1().min_w_0().h_full().child(panel)),
+                        Some(panel) => this.child(div().flex_1().min_w_0().h_full().map(|this| match panel {
+                            Panel::Web(panel) => this.child(panel),
+                            Panel::Desktop(panel) => this.child(panel),
+                        })),
                         None => this.child(self.welcome(cx)),
                     }),
             )

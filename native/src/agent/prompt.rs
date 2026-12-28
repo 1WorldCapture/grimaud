@@ -2,21 +2,42 @@
 
 use serde_json::Value;
 
-use crate::store::App;
+use crate::store::{App, Surface};
 
 pub fn system_prompt(app: &App, vision: bool) -> String {
-    let how = if vision {
-        "先用 read_page 了解页面并按 ref 操作；读不出结构时再截图，按坐标操作。"
-    } else {
-        "用 read_page 了解页面并按 ref 操作。你看不到图片，读不出结构时告诉用户。"
+    let name = &app.name;
+    let surface = match &app.surface {
+        Surface::Web { url, .. } => {
+            let how = if vision {
+                "先用 read_page 了解页面并按 ref 操作；读不出结构时再截图，按坐标操作。"
+            } else {
+                "用 read_page 了解页面并按 ref 操作。你看不到图片，读不出结构时告诉用户。"
+            };
+            format!(
+                "你负责的应用是网页「{name}」（{url}）。用户在右侧面板看到的就是你操作的同一个页面，登录状态也是同一份。
+{how}
+需要登录、输入密码或验证码时，停下来请用户在右侧面板自己完成，不要替用户输入。"
+            )
+        }
+        Surface::Desktop(_) => {
+            let how = if vision {
+                "先用 read_window，再按 element_token 操作；元素树里没有的内容才按坐标操作。"
+            } else {
+                "用 read_window 读取窗口，按 element_token 操作。你看不到图片，元素树里没有的内容告诉用户。"
+            };
+            format!(
+                "你负责的应用是桌面软件「{name}」。你在后台操作它的窗口，用户在右侧面板看到实时画面。
+{how}动作之后重新读取窗口，确认真的生效了。
+用户说的就是面板里显示的当前窗口，直接在它上面做。它明显不对时，停下来问用户，不要去翻别的窗口。
+改文字时只动要改的那一处。不要全选后删除，也不要把整篇清空重打，那会丢内容和格式。改乱了先用 cmd+z 撤销，撤不回来就停下告诉用户。做过这类事，回复里要如实说。
+后台操作做不到时，说明原因并请用户自己点那一步，不要反复尝试。"
+            )
+        }
     };
-    let (name, url) = (&app.name, app.url());
     format!(
         "你是 Grimaud 里一个应用的常驻助手。Grimaud 让用户不换掉现有应用，就能在同一个地方用上 AI。
 
-你负责的应用是网页「{name}」（{url}）。用户在右侧面板看到的就是你操作的同一个页面，登录状态也是同一份。
-{how}
-需要登录、输入密码或验证码时，停下来请用户在右侧面板自己完成，不要替用户输入。
+{surface}
 
 工作方式：
 - 用用户的语言简短回复，做完说结果。
@@ -37,10 +58,16 @@ pub fn describe_call(name: &str, args: &Value) -> String {
         "screenshot" => "看屏幕",
         "read_page" => "读取页面结构",
         "get_page_text" => "读取页面文字",
-        "click" | "click_at" => "点击",
+        "click" | "click_at" | "click_element" => "点击",
         "hover" => "移动鼠标",
         "scroll" | "scroll_at" => "滚动",
-        "type_text" => "输入",
+        "type_text" | "type_into_element" => "输入",
+        "drag" => "拖动",
+        "read_window" => "读取窗口",
+        "set_element_value" => "设置值",
+        "invoke_menu" => "使用菜单",
+        "list_windows" => "查看窗口列表",
+        "switch_window" => "切换窗口",
         "press_key" => "按键",
         "fill_field" => "填写表单",
         "wait" => "等待",
@@ -50,7 +77,9 @@ pub fn describe_call(name: &str, args: &Value) -> String {
         "memory_delete" => "删除记忆",
         name => name,
     };
-    match ["url", "text", "keys", "value", "path"].iter().find_map(|key| args[key].as_str()) {
+    let menu = args["path"].as_array().map(|path| path.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" › "));
+    let detail = ["url", "text", "keys", "value", "path"].iter().find_map(|key| args[key].as_str().map(str::to_string));
+    match detail.or(menu) {
         Some(detail) => format!("{label}：{}", detail.chars().take(120).collect::<String>()),
         None => label.into(),
     }
@@ -88,5 +117,6 @@ mod tests {
     fn actions_read_like_sentences() {
         assert_eq!(describe_call("navigate", &json!({ "url": "https://a.test" })), "打开网页：https://a.test");
         assert_eq!(describe_call("read_page", &json!({})), "读取页面结构");
+        assert_eq!(describe_call("invoke_menu", &json!({ "path": ["文件", "新建"] })), "使用菜单：文件 › 新建");
     }
 }

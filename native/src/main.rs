@@ -3,8 +3,12 @@
 
 mod add_app;
 mod agent;
+mod capture;
 mod chat;
 mod control;
+mod desktop;
+mod desktop_panel;
+mod guide;
 mod ime;
 mod page_fit;
 mod policy;
@@ -85,6 +89,8 @@ fn main() {
     if let Some(code) = gpui_web::handle_subprocess(false) {
         std::process::exit(code);
     }
+    // SAFETY: 还没有别的线程
+    unsafe { desktop::disable_telemetry() };
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let options = Options::parse(std::env::args().skip(1));
     gpui_kit::application().with_assets(Assets).run(move |cx| {
@@ -102,9 +108,11 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let store = store::Store::open(&data)?;
     let keys = if testing && !options.keychain { Keys::memory() } else { Keys::Keychain };
     let models = Models::open(data.join("model.json"), keys)?;
+    let desktop = desktop::Desktop::default();
 
     gpui_kit::init(cx);
     theme::init(cx);
+    guide::PermissionGuide::init(&data, cx);
     gpui_web::init(
         RuntimeOptions {
             root_cache_dir: data.join("browser"),
@@ -139,9 +147,10 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         }),
         ..Default::default()
     };
+    let for_shell = desktop.clone();
     let (window, shell) = gpui_kit::open_window(window_options, cx, move |window, cx| {
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
-        cx.new(|cx| Shell::new(store, models, window, cx))
+        cx.new(|cx| Shell::new(store, models, for_shell, window, cx))
     })?;
     // 组件库会给整个窗口铺底色，盖住下面的网页；底色改由 HoleBackground 画
     if let Some(root) = window.downcast::<gpui_kit::base::Root>() {
@@ -150,14 +159,17 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     if let Some(port) = options.control {
         testing::serve(control::listen(port)?, shell, window, cx);
     }
-    cx.on_app_quit(|_| {
+    cx.on_app_quit(move |_| {
         // 让每个页面先存好状态再关 Chromium，登录才不会丢
         gpui_web::shutdown(Duration::from_secs(3));
-        async {}
+        let desktop = desktop.clone();
+        async move { desktop.shutdown().await }
     })
     .detach();
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+    // 授权悬浮窗不能单独留着，所以主窗口关了就退出
+    let main = window.window_id();
+    cx.on_window_closed(move |cx, _| {
+        if cx.windows().iter().all(|window| window.window_id() != main) {
             cx.quit();
         }
     })

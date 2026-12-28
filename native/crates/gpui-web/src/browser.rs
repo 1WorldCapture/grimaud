@@ -486,7 +486,9 @@ pub(crate) fn update_visibility(page: &RefCell<Page>) {
     let (host, change, slow) = {
         let Ok(mut page) = page.try_borrow_mut() else { return };
         let Some(host) = page.host() else { return };
-        let hide = page.offscreen && !page.keep_drawing;
+        // A page that didn't open isn't shown either, but the next try has to
+        // get through; its error page has nothing to draw anyway.
+        let hide = page.offscreen && !page.keep_drawing && page.failure.is_none();
         let change = std::mem::replace(&mut page.hidden, hide) != hide;
         (host, change.then_some(hide), page.offscreen && !hide)
     };
