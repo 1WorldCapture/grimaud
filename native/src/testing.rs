@@ -71,10 +71,13 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 })
                 .map_err(fail)??;
         }
+        "home" => {
+            window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.go_home(window, cx))).map_err(fail)?;
+        }
         "add" => {
             let (name, url) = rest.split_once('=').ok_or("要写 名字=网址")?;
             window
-                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, window, cx)))
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, cx).map(|app| shell.select(&app.id, window, cx))))
                 .map_err(fail)?
                 .map_err(fail)?;
         }
@@ -83,7 +86,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let (name, id) = rest.split_once('=').ok_or("要写 名字=bundle id")?;
             let target = DesktopApp { bundle_id: (!id.is_empty()).then(|| id.into()), launch_path: None };
             window
-                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_desktop(name, target, window, cx)))
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_desktop(name, target, cx).map(|app| shell.select(&app.id, window, cx))))
                 .map_err(fail)?
                 .map_err(fail)?;
         }
@@ -252,6 +255,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "transcript": agent.map(|agent| agent.transcript()),
         "running": agent.is_some_and(|agent| agent.is_running()),
         "ask": agent.and_then(|agent| agent.pending()).map(|ask| ask.title.clone()),
+        "askDetail": agent.and_then(|agent| agent.pending()).map(|ask| ask.detail.clone()),
         "settings": settings.map(|settings| json!({
             "busy": settings.is_busy(),
             "error": settings.error(),

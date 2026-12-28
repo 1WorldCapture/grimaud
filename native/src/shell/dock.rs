@@ -12,10 +12,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Shell, drag_area, form_dialog};
+use super::{HOME, Shell, drag_area, form_dialog};
 use crate::dock::{Group, Item, Place};
 use crate::group_name::{GroupName, Named};
-use crate::theme::{app_icon, app_tile};
+use crate::theme::app_tile;
 
 /// 刚好放下左上角的三个窗口按钮
 pub const DOCK_WIDTH: f32 = 72.;
@@ -318,17 +318,18 @@ impl Shell {
                 Item::Group(group) => Some(self.group_slot(group, cx)),
             })
             .collect();
-        let plus = app_icon("", ICON)
-            .bg(transparent_black())
-            .border_1()
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground)
-            .child(Icon::default().path("icons/plus.svg"));
-        // 拖到“添加”上就是放到最后
-        let at_end = self.drop == Some(Place::End) && cx.has_active_drag();
-        let add = self
-            .labeled("add-app", "添加", plus, &[], false, cx)
+        let logo = div().size(px(ICON)).flex_shrink_0().child(img("logo.png").size_full());
+        let home = self
+            .labeled(HOME, "主对话", logo, &[HOME.into()], self.selected.is_none(), cx)
             .relative()
+            .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx)));
+        // 拖到下面的空白处就是放到最后
+        let at_end = self.drop == Some(Place::End) && cx.has_active_drag();
+        let end = div()
+            .id("dock-end")
+            .relative()
+            .flex_1()
+            .min_h(px(24.))
             .when(at_end, |this| {
                 this.child(div().absolute().top(px(-4.)).left(px(4.)).right(px(4.)).h(px(3.)).rounded_full().bg(theme.primary))
             })
@@ -336,8 +337,7 @@ impl Shell {
                 if event.bounds.contains(&event.event.position) {
                     this.aim(Some(Place::End), cx);
                 }
-            }))
-            .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx)));
+            }));
         v_flex()
             .id("dock")
             .w(px(DOCK_WIDTH))
@@ -354,8 +354,10 @@ impl Shell {
             }))
             .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop_here(&dragged.id, window, cx)))
             .child(drag_area("dock-top").h(px(44.)).flex_shrink_0())
+            .child(div().flex_shrink_0().px_1().child(home))
+            .child(div().flex_shrink_0().mx_3().my_1p5().h(px(1.)).bg(theme.border))
             .child(
-                v_flex().id("dock-apps").flex_1().min_h_0().overflow_y_scroll().px_1().gap_1p5().children(items).child(add),
+                v_flex().id("dock-apps").flex_1().min_h_0().overflow_y_scroll().px_1().gap_1p5().children(items).child(end),
             )
             .child(
                 v_flex()

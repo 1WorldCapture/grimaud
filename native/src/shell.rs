@@ -8,20 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    dialog::Dialog,
-    h_flex,
-    notification::Notification,
-    v_flex,
+    ActiveTheme as _, WindowExt as _, dialog::Dialog, h_flex, notification::Notification,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_web::{HoleBackground, Profile};
 
 use crate::agent::models::Models;
-use crate::agent::{self, Agent, Stage};
-use crate::add_app::{AddApp, Submit};
+use crate::agent::{self, Agent, Item, Stage};
 use crate::chat::{Chat, ChatEvent};
 use crate::desktop::Desktop;
 use crate::dock::Place;
@@ -37,9 +31,12 @@ use self::dock::DOCK_WIDTH;
 actions!(
     grimaud,
     [
-        OpenAddress, Back, Forward, Reload, Home, ZoomIn, ZoomOut, ZoomAuto, AddNew, OpenSettings, ToggleChat, Minimize, Zoom, ToggleFullscreen
+        OpenAddress, Back, Forward, Reload, Home, ZoomIn, ZoomOut, ZoomAuto, OpenHome, OpenSettings, ToggleChat, Minimize, Zoom, ToggleFullscreen
     ]
 );
+
+/// 主对话在应用栏里的 id。应用的 id 都是 UUID，不会重
+const HOME: &str = "home";
 
 /// 右侧的应用
 #[derive(Clone)]
@@ -54,6 +51,9 @@ pub struct Shell {
     desktop: Desktop,
     profile: Profile,
     fits: Rc<RefCell<Fits>>,
+    /// 主对话，用来添加应用
+    home: Entity<Chat>,
+    /// 没有选中应用时显示主对话
     selected: Option<String>,
     chats: HashMap<String, Entity<Chat>>,
     panels: HashMap<String, Panel>,
@@ -69,7 +69,18 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(store: Store, models: Rc<Models>, desktop: Desktop, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Store,
+        models: Rc<Models>,
+        desktop: Desktop,
+        transcript: Vec<Item>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let this = cx.weak_entity();
+        let agent = cx.new(|_| Agent::home(store.home_dir(), models.clone(), this.clone(), transcript));
+        let on_agent = cx.observe(&agent, |_, _, cx| cx.notify());
+        let home = cx.new(|cx| Chat::home(this, agent, window, cx));
         let fits = Rc::new(RefCell::new(Fits::open(store.root())));
         let mut shell = Self {
             store,
@@ -77,6 +88,7 @@ impl Shell {
             desktop,
             profile: Profile::default_profile(),
             fits,
+            home,
             selected: None,
             chats: HashMap::new(),
             panels: HashMap::new(),
@@ -86,16 +98,13 @@ impl Shell {
             focus: cx.focus_handle(),
             dialog: None,
             settings: None,
-            subscriptions: HashMap::new(),
+            subscriptions: HashMap::from([(HOME.into(), vec![on_agent])]),
         };
-        // 菜单的动作从焦点往上找，所以一开始就要有焦点
-        shell.focus.focus(window, cx);
         for id in shell.store.apps().iter().map(|app| app.id.clone()).collect::<Vec<_>>() {
             shell.load_icon(&id);
         }
-        if let Some(id) = shell.store.dock().first_app().map(str::to_string) {
-            shell.select(&id, window, cx);
-        }
+        // 菜单的动作从焦点往上找，所以一开始就要有焦点
+        shell.go_home(window, cx);
         shell
     }
 
@@ -108,11 +117,23 @@ impl Shell {
     }
 
     pub fn chat(&self) -> Option<&Entity<Chat>> {
-        self.chats.get(self.selected.as_deref()?)
+        match &self.selected {
+            Some(id) => self.chats.get(id),
+            None => Some(&self.home),
+        }
+    }
+
+    pub fn driver(&self) -> &Desktop {
+        &self.desktop
+    }
+
+    pub fn icon(&self, id: &str) -> Option<Arc<Image>> {
+        self.icons.get(id).cloned()
     }
 
     fn agent<'a>(&self, id: &str, cx: &'a App) -> Option<&'a Agent> {
-        Some(self.chats.get(id)?.read(cx).agent().read(cx))
+        let chat = if id == HOME { &self.home } else { self.chats.get(id)? };
+        Some(chat.read(cx).agent().read(cx))
     }
 
     fn panel(&self) -> Option<&Panel> {
@@ -157,13 +178,27 @@ impl Shell {
         DOCK_WIDTH + if layout.chat_collapsed { 0. } else { layout.chat_width(window.viewport_size().width.into()) }
     }
 
-    pub fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(app) = self.store.get(id).cloned() else { return };
+    /// 切走之前收好现在的面板
+    fn leave(&mut self, next: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         match self.panel().cloned() {
             Some(Panel::Web(panel)) => panel.update(cx, |panel, cx| panel.hide_bar(window, cx)),
-            Some(Panel::Desktop(panel)) if self.selected.as_deref() != Some(id) => panel.update(cx, |panel, _| panel.hide()),
+            Some(Panel::Desktop(panel)) if self.selected.as_deref() != next => panel.update(cx, |panel, _| panel.hide()),
             _ => {}
         }
+    }
+
+    /// 回到主对话，直接就能打字
+    pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(None, window, cx);
+        self.selected = None;
+        let composer = self.home.read(cx).composer().focus_handle(cx);
+        composer.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(app) = self.store.get(id).cloned() else { return };
+        self.leave(Some(id), window, cx);
         if !self.panels.contains_key(id) {
             let (panel, stage) = self.create_panel(&app, window, cx);
             let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), stage) {
@@ -213,16 +248,24 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn add_web(&mut self, url: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let app = self.store.add_web(url, name)?;
-        self.select(&app.id, window, cx);
-        Ok(())
+    /// 只放进应用栏，不切过去：用户还在主对话里，可能要接着加别的
+    pub fn add_web(&mut self, url: &str, name: &str, cx: &mut Context<Self>) -> anyhow::Result<AppConfig> {
+        cx.notify();
+        self.store.add_web(url, name)
     }
 
-    pub fn add_desktop(&mut self, name: &str, target: DesktopApp, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let app = self.store.add_desktop(name, target)?;
-        self.select(&app.id, window, cx);
-        Ok(())
+    pub fn add_desktop(&mut self, name: &str, target: DesktopApp, cx: &mut Context<Self>) -> anyhow::Result<AppConfig> {
+        cx.notify();
+        self.store.add_desktop(name, target)
+    }
+
+    /// 从主对话的卡片打开刚添加的应用
+    pub fn open_added(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(id, window, cx);
+        // 缺授权就直接弹出授权悬浮窗，不用再去找按钮；授权齐了什么也不做
+        if self.desktop().is_some() {
+            PermissionGuide::start(self.desktop.clone(), cx);
+        }
     }
 
     fn confirm_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,9 +300,12 @@ impl Shell {
         self.icons.remove(id);
         self.subscriptions.remove(id);
         if self.selected.as_deref() == Some(id) {
-            self.selected = None;
-            if let Some(next) = self.store.dock().first_app().map(str::to_string) {
-                self.select(&next, window, cx);
+            match self.store.dock().first_app().map(str::to_string) {
+                Some(next) => {
+                    self.selected = None;
+                    self.select(&next, window, cx);
+                }
+                None => self.go_home(window, cx),
             }
         }
         cx.notify();
@@ -267,29 +313,6 @@ impl Shell {
 
     fn report(&self, title: &'static str, error: anyhow::Error, window: &mut Window, cx: &mut Context<Self>) {
         window.push_notification(Notification::error(format!("{error:#}")).title(title), cx);
-    }
-
-    pub fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| AddApp::new(self.desktop.clone(), window, cx));
-        self.dialog = Some(cx.subscribe_in(&form, window, |this, form, submit: &Submit, window, cx| {
-            let added = match submit {
-                Submit::Web { url, name } => this.add_web(url, name, window, cx),
-                Submit::Desktop { name, target } => this.add_desktop(name, target.clone(), window, cx),
-            };
-            match added {
-                Ok(()) => {
-                    window.close_all_dialogs(cx);
-                    // 缺授权就直接弹出授权悬浮窗，不用再去找按钮；授权齐了什么也不做
-                    if matches!(submit, Submit::Desktop { .. }) {
-                        PermissionGuide::start(this.desktop.clone(), cx);
-                    }
-                }
-                Err(error) => form.update(cx, |form, cx| form.fail(format!("{error:#}"), cx)),
-            }
-        }));
-        let focus = form.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| form_dialog(dialog, "添加应用").w(px(440.)).child(form.clone()));
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -307,6 +330,10 @@ impl Shell {
     }
 
     pub fn toggle_chat(&mut self, cx: &mut Context<Self>) {
+        // 主对话占满窗口，没有可收起的
+        if self.selected.is_none() {
+            return;
+        }
         self.store.layout.chat_collapsed = !self.store.layout.chat_collapsed;
         self.save_layout();
         cx.notify();
@@ -334,32 +361,6 @@ impl Shell {
         if let Some(panel) = self.web().cloned() {
             panel.update(cx, |panel, cx| panel.run(command, window, cx));
         }
-    }
-
-    fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .relative()
-            .flex_1()
-            .h_full()
-            .bg(theme.background)
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(drag_area("welcome-top").absolute().top_0().left_0().right_0().h(px(46.)))
-            .child(img("logo.png").size(px(72.)))
-            .child(div().pt_2().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("把你在用的应用放进来"))
-            .child(
-                div().text_color(theme.muted_foreground).child("网页或 Mac 软件都可以。每个应用都有一个 agent，会记住你的习惯，越用越熟。"),
-            )
-            .child(
-                div().pt_3().child(
-                    Button::new("welcome-add")
-                        .primary()
-                        .label("添加应用")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
-                ),
-            )
     }
 
     /// 对话栏和应用之间的分界线
@@ -472,7 +473,7 @@ impl Render for Shell {
             .on_action(on!(ZoomIn, command(Command::ZoomIn)))
             .on_action(on!(ZoomOut, command(Command::ZoomOut)))
             .on_action(on!(ZoomAuto, command(Command::ZoomAuto)))
-            .on_action(on!(AddNew, Self::open_add))
+            .on_action(on!(OpenHome, Self::go_home))
             .on_action(on!(OpenSettings, Self::open_settings))
             .on_action(on!(ToggleChat, |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.toggle_chat(cx)))
             .on_action(on!(Minimize, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.minimize_window()))
@@ -486,7 +487,7 @@ impl Render for Shell {
                     .size_full()
                     .items_start()
                     .child(self.dock(cx))
-                    .when_some(self.chat().filter(|_| !layout.chat_collapsed).cloned(), |this, chat| {
+                    .when_some(self.chat().filter(|_| self.selected.is_some() && !layout.chat_collapsed).cloned(), |this, chat| {
                         this.child(div().w(px(chat_width)).h_full().flex_shrink_0().child(chat))
                     })
                     .map(|this| match self.panel().cloned() {
@@ -494,7 +495,7 @@ impl Render for Shell {
                             Panel::Web(panel) => this.child(panel),
                             Panel::Desktop(panel) => this.child(panel),
                         })),
-                        None => this.child(self.welcome(cx)),
+                        None => this.child(div().flex_1().min_w_0().h_full().child(self.home.clone())),
                     }),
             )
             .when(self.selected.is_some() && !layout.chat_collapsed, |this| this.child(self.divider(window, cx)))

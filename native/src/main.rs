@@ -1,7 +1,6 @@
 //! Grimaud：左边放应用，中间和 agent 说话，右边打开应用。
 //! 界面用 GPUI 画，网页用内嵌的 Chromium（CEF）显示。
 
-mod add_app;
 mod agent;
 mod capture;
 mod chat;
@@ -111,6 +110,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let store = store::Store::open(&data)?;
     let keys = if testing && !options.keychain { Keys::memory() } else { Keys::Keychain };
     let models = Models::open(data.join("model.json"), keys)?;
+    let home = agent::load_transcript(&store.home_dir())?;
     let desktop = desktop::Desktop::default();
 
     gpui_kit::init(cx);
@@ -161,7 +161,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let for_shell = desktop.clone();
     let (window, shell) = gpui_kit::open_window(window_options, cx, move |window, cx| {
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
-        cx.new(|cx| Shell::new(store, models, for_shell, window, cx))
+        cx.new(|cx| Shell::new(store, models, for_shell, home, window, cx))
     })?;
     // 组件库会给整个窗口铺底色，盖住下面的网页；底色改由 HoleBackground 画
     if let Some(root) = window.downcast::<gpui_kit::base::Root>() {
@@ -238,7 +238,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-n", AddNew, None),
+        KeyBinding::new("cmd-n", OpenHome, None),
         KeyBinding::new("cmd-\\", ToggleChat, None),
         KeyBinding::new("cmd-l", OpenAddress, None),
         KeyBinding::new("cmd-[", Back, None),
@@ -284,7 +284,7 @@ fn bind(cx: &mut App) {
             MenuItem::os_action("全选", input::SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("应用").items([
-            item("添加应用", Box::new(AddNew)),
+            item("主对话", Box::new(OpenHome)),
             item("显示或收起对话栏", Box::new(ToggleChat)),
         ]),
         Menu::new("网页").items([

@@ -21,7 +21,9 @@ await writeFile(join(data, "layout.json"), JSON.stringify({ chat_width: 360, cha
 let app = await openApp(bundle, { data, background: true });
 const status = () => app.send("status");
 const shape = async () => (await status()).dock.map((item) => (typeof item === "string" ? item : `[${item.apps.join(" ")}]`)).join(" ");
-const TOP = 44, SLOT = 67, GAP = 6; // 一格的高和间隔
+const SLOT = 67, GAP = 6; // 一格的高和间隔
+const HOME = 44; // 主对话在最上面，下面是一条线，再下面才是应用
+const TOP = HOME + SLOT + GAP + 1 + GAP;
 /** 第几格的什么位置，0 是上边，1 是下边 */
 const y = (index, at) => Math.round(TOP + index * (SLOT + GAP) + SLOT * at);
 async function drag(from, to) {
@@ -36,6 +38,15 @@ async function drag(from, to) {
 
 try {
   assert.equal(await shape(), "a b c d");
+  assert.equal((await status()).selected, null, "一打开是主对话");
+  await app.send(`click 36 ${y(0, 0.5)}`);
+  await until(async () => (await status()).selected === "Gmail", "点应用", 3000);
+  await app.send(`click 36 ${HOME + SLOT / 2}`);
+  await until(async () => (await status()).selected === null, "点回主对话", 3000);
+  await app.send("select 0");
+  await app.send("key cmd-n");
+  await until(async () => (await status()).selected === null, "快捷键回主对话", 3000);
+  console.log("✓ 一打开是主对话，能切到应用再切回来");
   const { panelLeft, size } = await status();
   assert.equal(panelLeft, 72 + Math.round(Math.min(360, Math.max(280, size[0] * 0.22))));
 
@@ -43,6 +54,10 @@ try {
   assert.equal(await shape(), "d a b c", "拖到最前");
   await drag(y(0, 0.5), y(3, 0.9));
   assert.equal(await shape(), "a b c d", "拖到最后");
+  await drag(y(0, 0.5), y(4, 0) + 60);
+  assert.equal(await shape(), "b c d a", "拖到下面的空白处就放到最后");
+  await drag(y(3, 0.5), y(0, 0.1));
+  assert.equal(await shape(), "a b c d");
   console.log("✓ 上下拖动换位置");
 
   // 拖出应用栏松手，什么也不变
@@ -71,23 +86,6 @@ try {
   await app.send(`click 36 ${y(0, 0.5)}`);
   await until(async () => (await status()).dock[0].open, "展开", 3000);
   console.log("✓ 收起、展开，拖进收起的组");
-
-  // 添加应用也能用回车；填错了对话框要留着
-  await app.send("key cmd-n");
-  await sleep(500);
-  await app.send("type file:x");
-  await app.send("key enter");
-  await sleep(500);
-  assert.equal((await status()).apps.length, 4);
-  await app.send("key secondary-a");
-  await app.send("type 127.0.0.1:9");
-  await app.send("key enter");
-  await until(async () => (await status()).apps.length === 5, "回车添加", 3000);
-  await sleep(500);
-  assert.equal(await shape(), "[a b c] d " + (await status()).apps[4].id, "只加了一个，排在最后");
-  await app.send("remove");
-  await sleep(300);
-  console.log("✓ 对话框里按回车就提交，填错了不关");
 
   await app.quit();
   app = await openApp(bundle, { data, background: true });
