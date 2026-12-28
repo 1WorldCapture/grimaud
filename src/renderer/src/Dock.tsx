@@ -24,6 +24,8 @@ export function Dock(props: {
   onSelect: (id: string) => void;
   onAdd: () => void;
   onSettings: () => void;
+  /** 对话栏收起时，从这里打开 */
+  onChat: (() => void) | null;
 }) {
   return (
     <nav className="dock" aria-label="应用">
@@ -49,9 +51,12 @@ export function Dock(props: {
           <span className="dock-name">添加</span>
         </button>
       </div>
-      <button className="dock-settings" onClick={props.onSettings}>
-        设置
-      </button>
+      <div className="dock-bottom">
+        {props.onChat && <button onClick={props.onChat}>对话</button>}
+        <button className="dock-settings" onClick={props.onSettings}>
+          设置
+        </button>
+      </div>
     </nav>
   );
 }

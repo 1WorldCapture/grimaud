@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { lastText, say, startFakeModel, tool } from "./fake-model.mjs";
 import { idle, inPage, launch, send, until } from "./harness.mjs";
@@ -146,6 +147,60 @@ export async function run(shots) {
     assert.ok(!site.seen.includes("/other"), "没有访问别的网站");
     await idle(ui);
     console.log("✓ 去别的网站要先问用户，点链接也绕不过去");
+
+    // 地址栏平时藏着，光标在顶端停一会儿才浮出来，移开就收起
+    const bar = () =>
+      app.evaluate(async ({ BrowserWindow }) => {
+        const view = BrowserWindow.getAllWindows()[0].contentView.children.find((item) => item.webContents.getURL().endsWith("/bar.html"));
+        if (!view.getVisible()) return null;
+        const read = "({ address: document.querySelector('input')?.value, notice: document.querySelector('.bar-notice')?.innerText })";
+        return { ...(await view.webContents.executeJavaScript(read)), top: BrowserWindow.getAllWindows()[0].contentView.children.at(-1) === view };
+      });
+    const cursor = (dx, dy) =>
+      app.evaluate(({ BrowserWindow, screen }, [x, y]) => {
+        const [window] = BrowserWindow.getAllWindows();
+        window.isFocused = () => true;
+        const { x: left, y: top } = window.getContentBounds();
+        screen.getCursorScreenPoint = () => ({ x: left + x, y: top + y });
+      }, [dx, dy]);
+    const shot = async (name) => {
+      if (!shots) return;
+      const data = await app.evaluate(async ({ BrowserWindow }) => {
+        const view = BrowserWindow.getAllWindows()[0].contentView.children.find((item) => item.webContents.getURL().endsWith("/bar.html"));
+        return (await view.webContents.capturePage()).toPNG().toString("base64");
+      });
+      await writeFile(`${shots}/${name}.png`, Buffer.from(data, "base64"));
+    };
+    assert.equal((await ui.locator(".slot").boundingBox()).y, 0, "网页占满整个高度");
+    await until(async () => (await bar()) === null, "地址栏默认藏着");
+    await cursor(700, 3);
+    const revealed = await until(bar, "光标停在顶端，地址栏浮出来");
+    assert.ok(revealed.top && revealed.address.includes("/calendar"), JSON.stringify(revealed));
+    await shot("bar");
+    await cursor(700, 400);
+    await until(async () => (await bar()) === null, "光标移开就收起");
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("address").click());
+    await until(bar, "快捷键也能叫出来");
+    await cursor(700, 400);
+    await app.evaluate(({ BrowserWindow }) => {
+      const view = BrowserWindow.getAllWindows()[0].contentView.children.find((item) => item.webContents.getURL().endsWith("/bar.html"));
+      return view.webContents.executeJavaScript("bar.run({ type: 'close' })");
+    });
+    await until(async () => (await bar()) === null, "关掉地址栏");
+
+    // 跳到别的网站时亮一下域名；打不开时给重试
+    await inPage(app, "/calendar", `location.href = "http://localhost:${site.port}/elsewhere"`);
+    const notice = await until(async () => (await bar())?.notice, "亮出域名");
+    assert.match(notice, /localhost/);
+    await shot("notice");
+    await until(async () => (await bar()) === null, "几秒后自己消失");
+    await inPage(app, "/elsewhere", `location.href = "http://127.0.0.1:59999/dead"`);
+    await ui.getByRole("alert").getByText("连不上这个网站").waitFor();
+    if (shots) await ui.screenshot({ path: `${shots}/failure.png` });
+    await ui.getByRole("button", { name: "回到首页" }).click();
+    await until(() => inPage(app, "/calendar", "true"), "回到首页");
+    await ui.getByRole("alert").waitFor({ state: "detached" });
+    console.log("✓ 地址栏按需浮出，跳到别处时亮出域名，打不开时能重试");
 
     // 稍宽的网页缩小到放得下，agent 按坐标点也不偏；对话栏收起后又放大回来
     await inPage(app, "/calendar", `location.href = "${site.base}/wide"`);

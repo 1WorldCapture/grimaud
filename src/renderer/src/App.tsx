@@ -52,11 +52,6 @@ export function App() {
 
   // 收起时如果 agent 有事要问，先展开，不然用户看不到
   const showChat = !layout.collapsed || asks.some((ask) => ask.appId === selectedId);
-  const openChat = showChat ? null : (
-    <button type="button" onClick={() => layout.collapse(false)}>
-      对话
-    </button>
-  );
 
   const remove = async (app: AppConfig) => {
     if (!window.confirm(`移除「${app.name}」？它的对话、记忆和技能会一起删除，登录状态会保留。`)) return;
@@ -75,6 +70,7 @@ export function App() {
         onSelect={select}
         onAdd={() => setDialog("add")}
         onSettings={() => setDialog("settings")}
+        onChat={selected && !showChat ? () => layout.collapse(false) : null}
       />
       {selected ? (
         <>
@@ -90,9 +86,9 @@ export function App() {
             />
           )}
           {selected.kind === "web" ? (
-            <WebPanel app={selected} state={web[selected.id]} covered={dialog !== null} openChat={openChat} />
+            <WebPanel app={selected} state={web[selected.id]} covered={dialog !== null} />
           ) : (
-            <DesktopPanel key={`panel-${selected.id}`} app={selected} view={windows[selected.id]} pointer={pointers[selected.id]} openChat={openChat} />
+            <DesktopPanel key={`panel-${selected.id}`} app={selected} view={windows[selected.id]} pointer={pointers[selected.id]} />
           )}
         </>
       ) : (

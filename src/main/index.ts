@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeImage, net, shell } from "electron";
 import { join } from "node:path";
 import type { Bounds, DesktopAppConfig, GrimaudApi, MainEvent, NewApp, WebAppConfig } from "../shared/types";
 import { parseWebUrl } from "../shared/url-policy";
+import { setUpMenu } from "./menu";
 import { PermissionGuide } from "./permission-guide";
 import { Store } from "./store";
 import { setUpSharedSession } from "./web-views";
@@ -33,6 +34,10 @@ function createWindow(): void {
   const store = new Store(app.getPath("userData"));
   const workspace = new Workspace(window, store, emit);
   registerIpc(window, workspace, emit);
+  setUpMenu(
+    (command) => workspace.web.commandSelected(command),
+    () => workspace.web.openAddress(),
+  );
 
   // 界面自己不允许跳转，也不开新窗口
   window.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -88,19 +93,7 @@ function registerIpc(window: BrowserWindow, workspace: Workspace, emit: (event: 
     },
     setPanelBounds: (bounds: Bounds | null) => web.setPanel(bounds),
 
-    webCommand: (id, command) => {
-      const target = webApp(id);
-      const contents = web.contents(target);
-      if (command === "back") contents.navigationHistory.goBack();
-      else if (command === "forward") contents.navigationHistory.goForward();
-      else if (command === "reload") contents.reload();
-      else void contents.loadURL(target.url).catch(() => {});
-    },
-    webNavigate: (id, input) => {
-      const url = parseWebUrl(input);
-      if (!url) throw new Error("只支持 http 或 https 网址");
-      void web.contents(webApp(id)).loadURL(url.href).catch(() => {});
-    },
+    webCommand: (id, command) => web.command(webApp(id), command),
 
     desktopPermissions: (request) => desktop.permissions(request),
     guidePermissions: () => guide.start(),

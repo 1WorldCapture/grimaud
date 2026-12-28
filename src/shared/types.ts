@@ -33,6 +33,25 @@ export interface WebState {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** 页面打不开的原因，打开了就没有 */
+  failure?: { url: string; reason: string };
+}
+
+export type WebCommand = "back" | "forward" | "reload" | "home" | "zoom-in" | "zoom-out" | "zoom-reset";
+
+/** 浮在网页上的地址栏：bar 是完整的地址栏，notice 只亮一下域名 */
+export interface WebBarState {
+  mode: "bar" | "notice";
+  web: WebState;
+  focusAddress: boolean;
+}
+
+export type WebBarCommand = { type: WebCommand } | { type: "navigate"; url: string } | { type: "close" };
+
+export interface WebBarApi {
+  onState(listener: (state: WebBarState) => void): void;
+  typing(value: boolean): void;
+  run(command: WebBarCommand): void;
 }
 
 export interface InstalledApp {
@@ -149,8 +168,7 @@ export interface GrimaudApi {
   /** 右侧面板的位置；传 null 时把网页移出画面，让界面上的弹窗不被盖住 */
   setPanelBounds(bounds: Bounds | null): Promise<void>;
 
-  webCommand(id: string, command: "back" | "forward" | "reload" | "home"): Promise<void>;
-  webNavigate(id: string, url: string): Promise<void>;
+  webCommand(id: string, command: WebCommand): Promise<void>;
 
   desktopPermissions(request: boolean): Promise<DesktopPermissions>;
   /** 打开系统设置和授权悬浮窗 */

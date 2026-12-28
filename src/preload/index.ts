@@ -3,7 +3,7 @@ import type { GrimaudApi, MainEvent } from "../shared/types";
 
 const METHODS = [
   "listApps", "addApp", "removeApp", "selectApp", "setPanelBounds",
-  "webCommand", "webNavigate",
+  "webCommand",
   "desktopPermissions", "guidePermissions", "installedApps", "openDesktopApp", "refreshDesktopApp", "switchDesktopWindow", "focusDesktopApp",
   "agentState", "send", "stop", "newConversation", "answerAsk",
   "modelSettings", "listModels", "saveModel",
