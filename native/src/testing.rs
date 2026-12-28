@@ -77,7 +77,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
         "add" => {
             let (name, url) = rest.split_once('=').ok_or("要写 名字=网址")?;
             window
-                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, cx).map(|app| shell.select(&app.id, window, cx))))
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, None, cx).map(|app| shell.select(&app.id, window, cx))))
                 .map_err(fail)?
                 .map_err(fail)?;
         }

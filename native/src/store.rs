@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use url::Url;
 
 use crate::dock::{Dock, Place};
 use crate::policy::{host_of, parse_web_url};
@@ -170,10 +171,16 @@ impl Store {
         self.root.join("home")
     }
 
-    pub fn add_web(&mut self, url: &str, name: &str) -> Result<App> {
+    /// 这个网址能不能添加，能就返回整理好的网址
+    pub fn check_web(&self, url: &str) -> Result<Url> {
         let Some(url) = parse_web_url(url) else { bail!("网址不对，只支持 http 或 https") };
         let same = |app: &App| matches!(&app.surface, Surface::Web { url: old, .. } if *old == url.as_str());
         self.refuse_twice(same)?;
+        Ok(url)
+    }
+
+    pub fn add_web(&mut self, url: &str, name: &str) -> Result<App> {
+        let url = self.check_web(url)?;
         let host = url.host_str().unwrap_or_default();
         let name = match name.trim() {
             "" => host.strip_prefix("www.").unwrap_or(host),

@@ -1,7 +1,7 @@
 //! 取网站的图标，做成应用栏里大小一致的方块。
 
 use std::io::Cursor;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::{Either, select};
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Task, WeakEntity};
@@ -14,13 +14,15 @@ const SIDE: u32 = 128;
 /// 够大就不再试别的图标
 const GOOD: u32 = 96;
 /// 隔一会儿看一次页面好了没有
-const TICK: Duration = Duration::from_millis(1500);
-const TRIES: usize = 12;
-/// 有的网站一直在加载，过了这么多次就不等了
-const LOADING_TRIES: usize = 5;
+const TICK: Duration = Duration::from_millis(400);
+/// 有的网站一直在加载，过了这么久就不等了
+const LOADING: Duration = Duration::from_secs(6);
 /// 跳到别的网站要稳定这么多次，才当作真的要登录
-const AWAY_TRIES: usize = 3;
-const DEADLINE: Duration = Duration::from_secs(45);
+const AWAY_TRIES: usize = 6;
+/// 打开了却没有图标时，多看几次，有的网站载入后才写上
+const EMPTY_TRIES: usize = 5;
+/// 添加应用时用户在等，不能太久
+const DEADLINE: Duration = Duration::from_secs(20);
 
 /// 在页面里运行，返回图标地址，按该试的先后排
 const CANDIDATES: &str = r#"(() => {
@@ -67,20 +69,28 @@ pub fn fetch(profile: &Profile, home: String, zoom: f32, cx: &mut App) -> Task<O
 }
 
 async fn watch(view: &Entity<WebView>, home: &str, cx: &AsyncApp) -> Option<Vec<u8>> {
-    let mut away = 0;
-    for tries in 1..=TRIES {
+    let started = Instant::now();
+    let page = view.downgrade();
+    let (mut away, mut empty) = (0, 0);
+    loop {
         cx.background_executor().timer(TICK).await;
         let (url, loading, failed) =
             view.read_with(cx, |view, _| (view.url(), view.is_loading(), view.error().is_some() || view.failure().is_some()));
         if failed {
             return None;
         }
-        if loading && tries < LOADING_TRIES {
+        if loading && started.elapsed() < LOADING {
             continue;
         }
         if host_of(&url).is_some_and(|host| is_host_allowed(&host, home, &[])) {
-            if let Some(tile) = find(&view.downgrade(), cx).await {
+            // 页面还没开始打开时问不到，不算没有图标
+            let Some(urls) = candidates(&page, cx).await else { continue };
+            if let Some(tile) = best(&page, urls, cx).await {
                 return Some(tile);
+            }
+            empty += 1;
+            if empty == EMPTY_TRIES {
+                return None;
             }
             continue;
         }
@@ -89,16 +99,19 @@ async fn watch(view: &Entity<WebView>, home: &str, cx: &AsyncApp) -> Option<Vec<
         if away == AWAY_TRIES {
             let home = parse_web_url(home)?;
             let own = ["/apple-touch-icon.png", "/favicon.ico"].iter().filter_map(|path| home.join(path).ok());
-            return best(&view.downgrade(), own.map(String::from).collect(), cx).await;
+            return best(&page, own.map(String::from).collect(), cx).await;
         }
     }
-    None
 }
 
 /// 从打开着的页面里取图标
 pub async fn find(view: &WeakEntity<WebView>, cx: &AsyncApp) -> Option<Vec<u8>> {
+    best(view, candidates(view, cx).await?, cx).await
+}
+
+async fn candidates(view: &WeakEntity<WebView>, cx: &AsyncApp) -> Option<Vec<String>> {
     let urls = view.read_with(cx, |view, cx| view.evaluate(CANDIDATES, cx)).ok()?.await.ok()?;
-    best(view, serde_json::from_value(urls).ok()?, cx).await
+    serde_json::from_value(urls).ok()
 }
 
 async fn best(view: &WeakEntity<WebView>, urls: Vec<String>, cx: &AsyncApp) -> Option<Vec<u8>> {

@@ -92,15 +92,35 @@ try {
     ]);
     s = await talk("加几个网页");
     assert.equal(s.selected, null);
-    for (const { id, name } of s.apps.slice(-3)) await until(() => iconOf(id), `${name}的图标`, 30_000);
+    for (const { id, name } of s.apps.slice(-3)) assert.ok(await iconOf(id), `加好时就有${name}的图标`);
     const [declared, , svg] = await Promise.all(s.apps.slice(-3).map(({ id }) => readFile(iconFile(id))));
     assert.ok(svg.equals(declared), "SVG 里可能只嵌了小图，先用网站的大图标");
     model.play([
       [tool("list_apps")],
-      (body) => { assert.match(lastText(body), /GitHub \| 网页 \| \S+ \| 还没取到图标\n[^]*有图标 \| 网页 \| \S+\n要登录 \| 网页 \| \S+\n只写了 SVG \| 网页 \| \S+$/); return [say("好。")]; },
+      (body) => { assert.match(lastText(body), /GitHub \| 网页 \| \S+ \| 没有图标\n[^]*有图标 \| 网页 \| \S+\n要登录 \| 网页 \| \S+\n只写了 SVG \| 网页 \| \S+$/); return [say("好。")]; },
     ]);
     await talk("看看图标");
-    console.log("✓ 添加网页后自动取到图标，不用先打开");
+    console.log("✓ 取好图标才添加，不用先打开");
+
+    const stuck = tool("add_web_app", { url: `${site.base}/stuck`, name: "取不到图标" });
+    const count = s.apps.length;
+    model.play([[stuck]]);
+    await app.send("say 加一个图标取不下来的");
+    await until(() => site.seen.some(({ path }) => path === "/stuck.png"), "开始取图标");
+    await app.send("stop");
+    s = await idle();
+    model.check();
+    assert.deepEqual([last(s).text, s.apps.length], ["已停止", count], "取图标时停止，就不添加");
+    model.play([[stuck], (body) => { assert.match(lastText(body), /^已添加「取不到图标」，对话里有打开它的卡片$/); return [say("加好了。")]; }]);
+    const from = Date.now();
+    s = await talk("还是加吧");
+    assert.deepEqual([s.apps.length, cards(s).at(-1)], [count + 1, s.apps.at(-1).id]);
+    assert.ok(Date.now() - from < 25_000, "不会一直等");
+    await app.send(`select ${count}`);
+    await app.send("remove");
+    await app.send("home");
+    s = await status();
+    console.log("✓ 取图标时能停止；取不到也会按时加好");
   }
 
   await app.quit();

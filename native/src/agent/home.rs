@@ -19,7 +19,7 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef::new("list_apps", "列出应用栏里已经有的应用。", json!({}), &[]),
         ToolDef::new(
             "add_web_app",
-            "把一个网页添加到应用栏。",
+            "把一个网页添加到应用栏，连同网站的图标。",
             json!({ "url": { "type": "string", "description": "完整的网址" }, "name": name }),
             &["url", "name"],
         ),
@@ -50,7 +50,9 @@ pub async fn run(
         "list_apps" => shell.read_with(cx, |shell, _| list(shell.store().apps(), |id| shell.icon(id).is_some())).map_err(closed),
         "add_web_app" => {
             let (url, name) = (text_arg(args, "url")?, text_arg(args, "name")?);
-            let added = shell.update(cx, |shell, cx| shell.add_web(url, name, cx)).map_err(closed)?;
+            let icon = shell.update(cx, |shell, cx| shell.icon_for(url, cx)).map_err(closed)?;
+            let icon = icon.map_err(|error| format!("{error:#}"))?.await;
+            let added = shell.update(cx, |shell, cx| shell.add_web(url, name, icon, cx)).map_err(closed)?;
             show(agent, added, cx)
         }
         "find_mac_apps" => {
@@ -100,7 +102,7 @@ fn list(apps: &[AppConfig], has_icon: impl Fn(&str) -> bool) -> String {
     }
     let line = |app: &AppConfig| match &app.surface {
         Surface::Web { url, .. } => {
-            format!("{} | 网页 | {url}{}", app.name, if has_icon(&app.id) { "" } else { " | 还没取到图标" })
+            format!("{} | 网页 | {url}{}", app.name, if has_icon(&app.id) { "" } else { " | 没有图标" })
         }
         Surface::Desktop(target) => {
             let id = target.bundle_id.as_deref().or(target.launch_path.as_deref()).unwrap_or_default();
