@@ -47,7 +47,8 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 
 ## 已知限制
 
-- Google 登录还没有用真实账号验证过。
+- Google 登录用真实账号试过：Gmail 用密码登录，日历沿用同一份登录。隔多久会过期还不知道。
+- 网页比面板稍宽时会自动缩小，最小到 70%；更宽的网页保持原样，要横向滚动。
 - 桌面软件只在 Mac 上用 TextEdit 验证过：窗口画面、后台写入、用菜单存盘、不抢焦点、按坐标点击。别的软件没试过。
 - 第一次在后台存盘时，macOS 会问要不要允许 Grimaud 控制那个软件。
 - 真实模型只试过一个 DeepSeek 模型，做了两件小事：改网页表单、改 TextEdit 文稿。

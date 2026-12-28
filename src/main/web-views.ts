@@ -1,6 +1,7 @@
 import { type BrowserWindow, session, WebContentsView, type WebContents } from "electron";
 import type { Bounds, MainEvent, WebAppConfig, WebState } from "../shared/types";
 import { parseWebUrl } from "../shared/url-policy";
+import { PageFit } from "./page-fit";
 
 /** 所有应用共用这一个 profile：登录一次 Google，处处可用。 */
 export const SHARED_PARTITION = "persist:grimaud";
@@ -21,6 +22,7 @@ export function setUpSharedSession(): void {
 
 export class WebViews {
   private readonly views = new Map<string, WebContentsView>();
+  private readonly fits = new Map<string, PageFit>();
   private selected: string | null = null;
   private panel: Bounds | null = null;
   private size = { width: 1000, height: 760 };
@@ -43,6 +45,7 @@ export class WebViews {
     });
     const contents = view.webContents;
     this.views.set(app.id, view);
+    this.fits.set(app.id, new PageFit(contents));
     this.window.contentView.addChildView(view);
     this.layout();
 
@@ -96,8 +99,10 @@ export class WebViews {
 
   setPanel(bounds: Bounds | null): void {
     this.panel = bounds;
+    const { width } = this.size;
     if (bounds) this.size = { width: Math.max(1, bounds.width), height: Math.max(1, bounds.height) };
     this.layout();
+    if (this.size.width !== width) for (const fit of this.fits.values()) fit.schedule(200);
   }
 
   /** 没选中的网页移到画面外而不是隐藏：隐藏的页面不渲染，agent 就没法在后台截图。 */
@@ -112,6 +117,7 @@ export class WebViews {
     const view = this.views.get(id);
     if (!view) return;
     this.views.delete(id);
+    this.fits.delete(id);
     this.window.contentView.removeChildView(view);
     view.webContents.close();
   }

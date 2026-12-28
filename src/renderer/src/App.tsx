@@ -6,6 +6,8 @@ import { DesktopPanel } from "./DesktopPanel";
 import { Dock } from "./Dock";
 import { Settings } from "./Settings";
 import { WebPanel } from "./WebPanel";
+import { Divider } from "./Divider";
+import { useChatLayout } from "./layout";
 
 const api = window.grimaud;
 export type Pointer = { x: number; y: number; at: number };
@@ -45,7 +47,16 @@ export function App() {
     return off;
   }, [select]);
 
+  const layout = useChatLayout();
   const selected = apps.find((app) => app.id === selectedId) ?? null;
+
+  // 收起时如果 agent 有事要问，先展开，不然用户看不到
+  const showChat = !layout.collapsed || asks.some((ask) => ask.appId === selectedId);
+  const openChat = showChat ? null : (
+    <button type="button" onClick={() => layout.collapse(false)}>
+      对话
+    </button>
+  );
 
   const remove = async (app: AppConfig) => {
     if (!window.confirm(`移除「${app.name}」？它的对话、记忆和技能会一起删除，登录状态会保留。`)) return;
@@ -55,7 +66,7 @@ export function App() {
   };
 
   return (
-    <div className="shell">
+    <div className="shell" style={{ "--chat": `${layout.width}px` } as React.CSSProperties}>
       <Dock
         apps={apps}
         selectedId={selectedId}
@@ -67,17 +78,21 @@ export function App() {
       />
       {selected ? (
         <>
-          <Chat
-            key={`chat-${selected.id}`}
-            app={selected}
-            state={agents[selected.id] ?? { running: false, transcript: [] }}
-            asks={asks.filter((ask) => ask.appId === selected.id)}
-            onRemove={() => void remove(selected)}
-          />
+          {showChat && (
+            <Chat
+              key={`chat-${selected.id}`}
+              app={selected}
+              state={agents[selected.id] ?? { running: false, transcript: [] }}
+              asks={asks.filter((ask) => ask.appId === selected.id)}
+              onRemove={() => void remove(selected)}
+              onCollapse={() => layout.collapse(true)}
+              divider={<Divider width={layout.width} onResize={layout.resize} />}
+            />
+          )}
           {selected.kind === "web" ? (
-            <WebPanel app={selected} state={web[selected.id]} covered={dialog !== null} />
+            <WebPanel app={selected} state={web[selected.id]} covered={dialog !== null} openChat={openChat} />
           ) : (
-            <DesktopPanel key={`panel-${selected.id}`} app={selected} view={windows[selected.id]} pointer={pointers[selected.id]} />
+            <DesktopPanel key={`panel-${selected.id}`} app={selected} view={windows[selected.id]} pointer={pointers[selected.id]} openChat={openChat} />
           )}
         </>
       ) : (

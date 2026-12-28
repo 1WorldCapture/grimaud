@@ -4,7 +4,7 @@ import type { Pointer } from "./App";
 
 const api = window.grimaud;
 
-export function DesktopPanel({ app, view: latest, pointer }: { app: DesktopAppConfig; view: DesktopView | undefined; pointer: Pointer | undefined }) {
+export function DesktopPanel({ app, view: latest, pointer, openChat }: { openChat: React.ReactNode; app: DesktopAppConfig; view: DesktopView | undefined; pointer: Pointer | undefined }) {
   const [permissions, setPermissions] = useState<DesktopPermissions | null>(null);
   const [{ current, windows }, setView] = useState<DesktopView>(latest ?? { current: null, windows: [] });
   const [problem, setProblem] = useState("");
@@ -53,6 +53,7 @@ export function DesktopPanel({ app, view: latest, pointer }: { app: DesktopAppCo
   return (
     <main className="panel">
       <div className="toolbar">
+        {openChat}
         <span className="window-title">{current?.title || app.name}</span>
         {windows.length > 1 && (
           <select className="window-picker" aria-label="选择窗口" value={current?.windowId} onChange={(event) => void choose(event.target.value)}>

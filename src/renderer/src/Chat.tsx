@@ -36,7 +36,14 @@ function Reply({ text }: { text: string }) {
   );
 }
 
-export function Chat({ app, state, asks, onRemove }: { app: AppConfig; state: AgentState; asks: PermissionAsk[]; onRemove: () => void }) {
+export function Chat({ app, state, asks, onRemove, onCollapse, divider }: {
+  app: AppConfig;
+  state: AgentState;
+  asks: PermissionAsk[];
+  onRemove: () => void;
+  onCollapse: () => void;
+  divider: React.ReactNode;
+}) {
   const [draft, setDraft] = useState("");
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -60,6 +67,9 @@ export function Chat({ app, state, asks, onRemove }: { app: AppConfig; state: Ag
         </button>
         <button onClick={onRemove} disabled={state.running}>
           移除
+        </button>
+        <button onClick={onCollapse} title="收起对话栏，给应用腾地方">
+          收起
         </button>
       </header>
       <div className="messages">
@@ -132,6 +142,7 @@ export function Chat({ app, state, asks, onRemove }: { app: AppConfig; state: Ag
           </button>
         )}
       </form>
+      {divider}
     </section>
   );
 }

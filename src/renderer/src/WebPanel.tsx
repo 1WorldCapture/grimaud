@@ -4,7 +4,7 @@ import type { WebAppConfig, WebState } from "../../shared/types";
 const api = window.grimaud;
 
 /** 网页是盖在界面上的原生视图，这里只留出位置并把坐标告诉主进程。 */
-export function WebPanel({ app, state, covered }: { app: WebAppConfig; state: WebState | undefined; covered: boolean }) {
+export function WebPanel({ app, state, covered, openChat }: { app: WebAppConfig; state: WebState | undefined; covered: boolean; openChat: React.ReactNode }) {
   const slot = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState("");
   const [editing, setEditing] = useState(false);
@@ -43,6 +43,7 @@ export function WebPanel({ app, state, covered }: { app: WebAppConfig; state: We
           void api.webNavigate(app.id, address);
         }}
       >
+        {openChat}
         <button type="button" disabled={!state?.canGoBack} onClick={() => void api.webCommand(app.id, "back")} aria-label="后退">
           ←
         </button>

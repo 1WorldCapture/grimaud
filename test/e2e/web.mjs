@@ -13,6 +13,11 @@ export async function startSite() {
     const user = /user=(\w+)/.exec(request.headers.cookie ?? "")?.[1];
     const html = (body, headers = {}) => response.writeHead(200, { "content-type": "text/html", ...headers }).end(body);
     if (url.pathname === "/login") return html(page("登录", "已登录"), { "set-cookie": "user=demo; Max-Age=86400; Path=/" });
+    // 像 Google 日历：顶部有最小宽度，横向滚动条又藏掉了
+    if (url.pathname === "/wide") {
+      return html(page("宽", `<style>html,body{margin:0;overflow:hidden}header{display:flex;justify-content:space-between;min-width:1000px}</style>
+        <header><b>日历</b><button id="avatar" onclick="document.title='点到头像'">头像</button></header>`));
+    }
     if (url.pathname === "/done") return html(page("完成", `收到 ${url.searchParams.get("q")}`));
     const other = `http://localhost:${server.address().port}/other`;
     html(
@@ -141,6 +146,39 @@ export async function run(shots) {
     assert.ok(!site.seen.includes("/other"), "没有访问别的网站");
     await idle(ui);
     console.log("✓ 去别的网站要先问用户，点链接也绕不过去");
+
+    // 稍宽的网页缩小到放得下，agent 按坐标点也不偏；对话栏收起后又放大回来
+    await inPage(app, "/calendar", `location.href = "${site.base}/wide"`);
+    const fit = () => inPage(app, "/wide", "({ inner: innerWidth, right: document.getElementById('avatar').getBoundingClientRect().right })");
+    const shrunk = await until(async () => {
+      const seen = await fit();
+      return seen.right <= seen.inner + 1 && seen;
+    }, "右上角的头像完整露出来");
+    assert.ok(shrunk.inner > 990, `靠缩小放下，现在 ${JSON.stringify(shrunk)}`);
+    model.play([
+      [tool("read_page"), tool("screenshot")],
+      [tool("click_at", { x: Math.round(shrunk.right - 15), y: 10 })],
+      (body) => {
+        assert.match(lastText(body), /点到头像/, "缩小后按坐标点击不偏");
+        return [say("点到了头像")];
+      },
+    ]);
+    await send(ui, "点头像");
+    await ui.locator(".message.agent", { hasText: "点到了头像" }).waitFor();
+    await idle(ui);
+    model.check();
+    const zoom = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().find((item) => item.getURL().includes("/wide")).getZoomFactor());
+    const small = await zoom();
+    await ui.getByRole("separator").focus();
+    for (let i = 0; i < 3; i++) await ui.keyboard.press("ArrowLeft");
+    await until(async () => (await zoom()) > small, "分界线左移后网页变大");
+    if (shots) await ui.screenshot({ path: `${shots}/divider.png` });
+    await ui.getByRole("button", { name: "收起" }).click();
+    await until(async () => (await zoom()) === 1, "收起对话栏后恢复原大小");
+    if (shots) await ui.screenshot({ path: `${shots}/collapsed.png` });
+    await ui.getByRole("button", { name: "对话", exact: true }).click();
+    await until(async () => (await zoom()) < 1, "展开后又缩小");
+    console.log("✓ 网页稍宽时自动缩小，坐标不偏，对话栏可以调宽和收起");
 
     // 重开之后对话、记忆和登录都还在
     await app.close();
