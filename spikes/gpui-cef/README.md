@@ -3,7 +3,7 @@
 只为回答一个问题：Grimaud 的外壳要不要从 Electron 换成原生界面。不是产品代码，不合并到 main。
 
 - 界面：[GPUI](https://www.gpui.rs) + [GPUI Kit](https://github.com/longbridge/gpui-kit)（Apache-2.0）
-- 网页：[gpui-web](https://github.com/uxsoft/gpui-web)（Apache-2.0，锁定提交 246009e），把 CEF 154 接进 GPUI。网页在 GPUI 下面的一层，GPUI 在上面留洞，所以界面可以浮在网页上
+- 网页：[gpui-web](https://github.com/uxsoft/gpui-web)（Apache-2.0，锁定提交 246009e），把 CEF 154 接进 GPUI。上游关掉了 Chromium 沙盒，`vendor.sh` 取源码时用 `patches/` 里的补丁打开。网页在 GPUI 下面的一层，GPUI 在上面留洞，所以界面可以浮在网页上
 - 没有接 agent 和桌面软件
 
 ## 打包和运行（只支持 Mac）
@@ -29,5 +29,4 @@ node test/perf.mjs dist/a/grimaud-spike.app <Grimaud.app>               # 和 El
 
 ## 已知的安全欠账
 
-- gpui-web 关掉了 Chromium 的沙盒。正式使用前必须打开。
 - cookie 用的是固定的假钥匙串密钥，等于没有加密。正式发布、有固定签名后要改。

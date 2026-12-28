@@ -1,0 +1,13 @@
+diff --git a/src/runtime.rs b/src/runtime.rs
+index 32075bc..5520588 100644
+--- a/src/runtime.rs
++++ b/src/runtime.rs
+@@ -341,7 +341,7 @@ fn start(options: &RuntimeOptions, mode: Mode) -> Result<(), StartFailure> {
+     let args = Args::new();
+     let mut app = crate::browser::app();
+     let settings = Settings {
+-        no_sandbox: 1,
++        no_sandbox: 0,
+         external_message_pump: 1,
+         windowless_rendering_enabled: 1,
+         root_cache_path: path_string(&options.root_cache_dir),

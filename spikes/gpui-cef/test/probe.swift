@@ -1,8 +1,12 @@
 // 量内存、CPU 和“窗口什么时候出现”。编译：swiftc -O probe.swift -o probe
 // probe launch <App.app> [参数…]   打开应用，等它的窗口出现，输出进程号和用时
 // probe usage <pid>…               一组进程的内存（系统“活动监视器”同一口径）和累计 CPU 时间
+// probe sandbox <pid>…             每个进程的程序名和是否在沙盒里
 import AppKit
 import Darwin
+
+@_silgen_name("sandbox_check")
+func sandboxCheck(_ pid: pid_t, _ operation: UnsafePointer<CChar>?, _ type: Int32) -> Int32
 
 func path(of pid: pid_t) -> String {
     var buffer = [CChar](repeating: 0, count: 4096)
@@ -58,6 +62,11 @@ case "usage":
         cpu += info.ri_user_time + info.ri_system_time
     }
     print("{\"memoryMB\":\(Double(memory) / 1_048_576),\"cpuMs\":\(Double(cpu) * Double(timebase.numer) / Double(timebase.denom) / 1e6)}")
+case "sandbox":
+    let rows = arguments.dropFirst().compactMap { pid_t($0) }.map { pid in
+        "{\"name\":\"\((path(of: pid) as NSString).lastPathComponent)\",\"sandboxed\":\(sandboxCheck(pid, nil, 0) == 1)}"
+    }
+    print("[\(rows.joined(separator: ","))]")
 default:
     fail("用法见文件开头")
 }

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { here, openSpike, sleep, startSite, until } from "./lib.mjs";
+import { here, openSpike, probe, sleep, startSite, tree, until } from "./lib.mjs";
 
 const [first, second] = process.argv.slice(2).map((path) => resolve(path));
 const shots = join(here, "../results");
@@ -47,6 +47,15 @@ try {
   await step("Chromium 能启动并显示网页", async () => {
     const status = await loaded(app, "/login");
     return `Chromium ${status.chromium}，UA ${site.seen.at(-1).agent}`;
+  });
+  await step("网页进程和 GPU 进程都在沙盒里", async () => {
+    const processes = probe("sandbox", ...tree(app.pid).slice(1));
+    for (const kind of ["Renderer", "GPU"]) {
+      const found = processes.filter(({ name }) => name.includes(`(${kind})`));
+      assert.ok(found.length, `找到 ${kind} 进程`);
+      assert.ok(found.every(({ sandboxed }) => sandboxed), `${kind} 进程不在沙盒里`);
+    }
+    return processes.map(({ name, sandboxed }) => `${name} ${sandboxed ? "在" : "不在"}`).join("，");
   });
   await step("通行密钥已关掉，页面不会一直等", async () => {
     assert.equal(await app.send("eval typeof PublicKeyCredential"), "undefined");

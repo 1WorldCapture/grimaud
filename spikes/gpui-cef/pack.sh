@@ -3,6 +3,7 @@
 # 第一次会下载约 500MB 的 Chromium。编译输出位置可用 CARGO_TARGET_DIR 改。
 set -eu
 cd "$(dirname "$0")"
+./vendor.sh
 version=${1:-0.0.1}
 output=${2:-dist}
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
