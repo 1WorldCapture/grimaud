@@ -80,6 +80,16 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 .map_err(fail)?
                 .map_err(fail)?;
         }
+        // window 标题里的一段
+        "window" => window
+            .update(cx, |_, window, cx| {
+                let panel = shell.read(cx).desktop().cloned().ok_or("没有打开桌面软件")?;
+                let found = panel.read(cx).view().windows.iter().find(|window| window.title.contains(rest)).map(|window| window.id);
+                let id = found.ok_or("没有这个窗口")?;
+                panel.update(cx, |panel, cx| panel.choose(id, window, cx));
+                Ok::<_, String>(())
+            })
+            .map_err(fail)??,
         "remove" => {
             window
                 .update(cx, |_, window, cx| {
@@ -214,6 +224,9 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "notice": panel.is_some_and(|panel| panel.has_notice()),
         "address": panel.map(|panel| panel.address().read(cx).value().to_string()),
         "windows": shell.desktop().map(|panel| panel.read(cx).view().windows.iter().map(|window| window.title.clone()).collect::<Vec<_>>()),
+        "window": shell.desktop().and_then(|panel| panel.read(cx).view().current.as_ref().map(|window| window.title.clone())),
+        "frames": shell.desktop().map(|panel| panel.read(cx).frames()),
+        "permitted": shell.desktop().map(|panel| panel.read(cx).permissions().ready()),
         "desktopProblem": shell.desktop().and_then(|panel| panel.read(cx).problem().map(str::to_string)),
         "composer": chat.map(|chat| chat.composer().read(cx).value().to_string()),
         "messages": agent.map(|agent| agent.transcript().iter().filter_map(|item| match item {

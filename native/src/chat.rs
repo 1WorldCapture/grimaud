@@ -24,6 +24,8 @@ pub enum ChatEvent {
 
 pub struct Chat {
     name: String,
+    /// 还没说过话时显示
+    hint: &'static str,
     agent: Entity<Agent>,
     composer: Entity<TextareaState>,
     scroll: ScrollHandle,
@@ -33,7 +35,7 @@ pub struct Chat {
 impl EventEmitter<ChatEvent> for Chat {}
 
 impl Chat {
-    pub fn new(name: String, agent: Entity<Agent>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(name: String, hint: &'static str, agent: Entity<Agent>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| {
             let mut state =
                 TextareaState::new(window, cx).auto_grow(2, 8).placeholder(format!("让 {name} 的 agent 做点什么"));
@@ -54,7 +56,7 @@ impl Chat {
         });
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();
-        Self { name, agent, composer, scroll, _subscriptions: vec![on_composer, on_agent] }
+        Self { name, hint, agent, composer, scroll, _subscriptions: vec![on_composer, on_agent] }
     }
 
     pub fn composer(&self) -> &Entity<TextareaState> {
@@ -170,7 +172,7 @@ impl Chat {
             )
     }
 
-    fn composer_view(&self, running: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn composer_view(&self, running: bool, asking: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let empty = self.composer.read(cx).value().trim().is_empty();
         let button = if running {
@@ -205,7 +207,7 @@ impl Chat {
                                 .pl_1()
                                 .text_size(px(12.))
                                 .text_color(theme.muted_foreground)
-                                .when(running, |this| this.child(Spinner::new().xsmall()).child("正在工作")),
+                                .when(running && !asking, |this| this.child(Spinner::new().xsmall()).child("正在工作")),
                         )
                         .child(button),
                 ),
@@ -248,13 +250,13 @@ impl Render for Chat {
                     .line_height(relative(1.55))
                     .when(items.is_empty(), |this| {
                         this.child(
-                            div().text_color(theme.muted_foreground).child("先在右侧登录，然后告诉它要做什么。"),
+                            div().text_color(theme.muted_foreground).child(self.hint),
                         )
                     })
                     .children(items)
                     .when(!streaming.trim().is_empty(), |this| this.child(reply("streaming", streaming))),
             )
-            .when_some(ask, |this, ask| this.child(self.ask(&ask, cx)))
-            .child(self.composer_view(running, cx))
+            .when_some(ask.as_ref(), |this, ask| this.child(self.ask(ask, cx)))
+            .child(self.composer_view(running, ask.is_some(), cx))
     }
 }

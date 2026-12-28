@@ -42,6 +42,8 @@ pub struct DesktopPanel {
     problem: Option<SharedString>,
     opening: bool,
     live: Option<Live>,
+    /// 收到过多少张画面，自动测试用
+    frames: usize,
     /// 显示在屏幕上时才更新和取画面
     watching: Option<Task<()>>,
     _changes: Task<()>,
@@ -68,6 +70,7 @@ impl DesktopPanel {
             problem: None,
             opening: false,
             live: None,
+            frames: 0,
             watching: None,
             _changes: task,
         }
@@ -83,6 +86,14 @@ impl DesktopPanel {
 
     pub fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    pub fn permissions(&self) -> Permissions {
+        self.permissions
     }
 
     /// 切到这个应用
@@ -150,7 +161,7 @@ impl DesktopPanel {
         .detach();
     }
 
-    fn choose(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = session.choose(id).await;
@@ -207,6 +218,7 @@ impl DesktopPanel {
                 let shown = this.update(cx, |this, cx| {
                     match update {
                         Update::Frame(frame) => {
+                            this.frames += 1;
                             if let Some(live) = &mut this.live {
                                 live.frame = Some(Rc::new(frame));
                             }

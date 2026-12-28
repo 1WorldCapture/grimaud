@@ -22,6 +22,7 @@ use crate::add_app::{AddApp, Submit};
 use crate::chat::{Chat, ChatEvent};
 use crate::desktop::Desktop;
 use crate::desktop_panel::DesktopPanel;
+use crate::guide::PermissionGuide;
 use crate::page_fit::Fits;
 use crate::settings::{Done, Settings};
 use crate::store::{App as AppConfig, DesktopApp, Layout, Store, Surface};
@@ -159,7 +160,11 @@ impl Shell {
                     return self.report("没能打开这个应用", error, window, cx);
                 }
             };
-            let chat = cx.new(|cx| Chat::new(app.name.clone(), agent.clone(), window, cx));
+            let hint = match app.surface {
+                Surface::Web { .. } => "先在右侧登录，然后告诉它要做什么。",
+                Surface::Desktop(_) => "它会在后台操作这个软件，右侧是实时画面。告诉它要做什么。",
+            };
+            let chat = cx.new(|cx| Chat::new(app.name.clone(), hint, agent.clone(), window, cx));
             let on_chat = cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
                 ChatEvent::Remove => this.confirm_remove(window, cx),
                 ChatEvent::Collapse => this.toggle_chat(cx),
@@ -256,7 +261,13 @@ impl Shell {
                 Submit::Desktop { name, target } => this.add_desktop(name, target.clone(), window, cx),
             };
             match added {
-                Ok(()) => window.close_all_dialogs(cx),
+                Ok(()) => {
+                    window.close_all_dialogs(cx);
+                    // 缺授权就直接弹出授权悬浮窗，不用再去找按钮；授权齐了什么也不做
+                    if matches!(submit, Submit::Desktop { .. }) {
+                        PermissionGuide::start(this.desktop.clone(), cx);
+                    }
+                }
                 Err(error) => form.update(cx, |form, cx| form.fail(format!("{error:#}"), cx)),
             }
         }));
@@ -425,7 +436,7 @@ impl Shell {
             .child(img("logo.png").size(px(72.)))
             .child(div().pt_2().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("把你在用的应用放进来"))
             .child(
-                div().text_color(theme.muted_foreground).child("每个应用都有一个 agent，会记住你的习惯，越用越熟。"),
+                div().text_color(theme.muted_foreground).child("网页或 Mac 软件都可以。每个应用都有一个 agent，会记住你的习惯，越用越熟。"),
             )
             .child(
                 div().pt_3().child(
