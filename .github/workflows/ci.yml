@@ -16,3 +16,20 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run: { working-directory: native }
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libx11-xcb-dev libssl-dev libxi-dev libxtst-dev libfontconfig-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: native-${{ hashFiles('native/Cargo.lock') }}
+      # 不下载 Chromium；接 Chromium 的部分只做类型检查
+      - run: cargo test --locked --no-default-features
+      - run: cargo check --locked --no-default-features --features dox

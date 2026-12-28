@@ -1,0 +1,61 @@
+[package]
+name = "grimaud"
+version = "0.2.0"
+edition = "2024"
+publish = false
+default-run = "grimaud"
+
+[features]
+default = ["cef"]
+cef = ["gpui_web/cef"]
+# 只做类型检查，不下载 Chromium
+dox = ["gpui_web/dox"]
+
+[dependencies]
+gpui_web = { path = "crates/gpui-web", default-features = false }
+gpui-kit = "=0.7.1"
+# 在后台操作桌面软件。标签 cua-driver-rs-v0.87.0，和 Electron 版用的同一版
+cua-driver-sdk = { git = "https://github.com/trycua/cua", rev = "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1" }
+cua-driver-contract = { git = "https://github.com/trycua/cua", rev = "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1" }
+gpui = { package = "gpui-pre", version = "=0.3.8" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = "2"
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# 和 yoagent 用同一个版本
+reqwest = { version = "0.13", features = ["json"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+# 一个人维护的项目，锁定版本，升级前先看改动
+yoagent = "=0.16.5"
+raw-window-handle = "0.6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSError", "NSGeometry", "NSRange", "NSString", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSGraphics", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-core-foundation = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-screen-capture-kit = "0.3"
+block2 = "0.6"
+core-foundation = "0.10"
+core-video = "0.5.2"
+dispatch2 = "0.3"
+cef = { version = "=154.5.0", default-features = false, features = ["build-util", "sandbox"] }
+semver = "1"
+security-framework = "3"
+
+[workspace]
+members = ["crates/gpui-web"]
+
+[profile.release]
+debug = 1
