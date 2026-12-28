@@ -34,8 +34,10 @@ const CANDIDATES: &str = r#"(() => {
     found.push({ url: link.href, size: Math.max(0, ...sizes) || (touch ? 180 : 0) });
   }
   found.sort((a, b) => b.size - a.size);
-  const urls = [...found.map(({ url }) => url), new URL("/favicon.ico", location.href).href];
-  return urls.filter((url) => /^(https?:|data:image\/)/.test(url)).slice(0, 5);
+  const declared = found.map(({ url }) => url).filter((url) => /^(https?:|data:image\/)/.test(url));
+  // 有的网站放了大图标，却没在页面里写
+  const usual = ["/apple-touch-icon.png", "/favicon.ico"].map((path) => new URL(path, location.origin).href);
+  return [...declared.slice(0, 5), ...usual];
 })()"#;
 
 /// 在后台打开网站，取到图标就关掉，用户看不到。登录状态和应用共用。
@@ -83,8 +85,9 @@ async fn watch(view: &Entity<WebView>, home: &str, cx: &AsyncApp) -> Option<Vec<
         // 要先登录的网站会跳到登录页。那里的图标不是它的，改取它自己网站上的
         away += 1;
         if away == AWAY_TRIES {
-            let own = parse_web_url(home)?.join("/favicon.ico").ok()?;
-            return best(&view.downgrade(), vec![own.into()], cx).await;
+            let home = parse_web_url(home)?;
+            let own = ["/apple-touch-icon.png", "/favicon.ico"].iter().filter_map(|path| home.join(path).ok());
+            return best(&view.downgrade(), own.map(String::from).collect(), cx).await;
         }
     }
     None
