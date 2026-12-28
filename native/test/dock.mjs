@@ -23,7 +23,8 @@ const status = () => app.send("status");
 const shape = async () => (await status()).dock.map((item) => (typeof item === "string" ? item : `[${item.apps.join(" ")}]`)).join(" ");
 const SLOT = 67, GAP = 6; // 一格的高和间隔
 const HOME = 44; // 主对话在最上面，下面是一条线，再下面才是应用
-const TOP = HOME + SLOT + GAP + 1 + GAP;
+const HOME_SLOT = 50; // 只有图标，没有名字
+const TOP = HOME + HOME_SLOT + GAP + 1 + GAP;
 /** 第几格的什么位置，0 是上边，1 是下边 */
 const y = (index, at) => Math.round(TOP + index * (SLOT + GAP) + SLOT * at);
 async function drag(from, to) {
@@ -41,7 +42,7 @@ try {
   assert.equal((await status()).selected, null, "一打开是主对话");
   await app.send(`click 36 ${y(0, 0.5)}`);
   await until(async () => (await status()).selected === "Gmail", "点应用", 3000);
-  await app.send(`click 36 ${HOME + SLOT / 2}`);
+  await app.send(`click 36 ${HOME + HOME_SLOT / 2}`);
   await until(async () => (await status()).selected === null, "点回主对话", 3000);
   await app.send("select 0");
   await app.send("key cmd-n");

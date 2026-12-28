@@ -302,9 +302,12 @@ impl Shell {
             })
             .hover(|this| this.bg(theme.accent))
             .child(icon)
-            .child(
-                div().w_full().px(px(1.)).text_center().truncate().text_size(px(10.5)).line_height(px(14.)).child(name.to_string()),
-            )
+            // 主对话只有图标，名字停在上面才显示
+            .when(id != HOME, |this| {
+                this.child(
+                    div().w_full().px(px(1.)).text_center().truncate().text_size(px(10.5)).line_height(px(14.)).child(name.to_string()),
+                )
+            })
             .tooltip(tip(name.to_string(), cx.weak_entity()))
     }
 
