@@ -10,7 +10,7 @@ use gpui::{
     Keystroke, Styled as _, Task, Window, WindowBackgroundAppearance, div,
 };
 
-use crate::types::{RuntimeOptions, WebViewEvent};
+use crate::types::{LoadFailure, RuntimeOptions, WebViewEvent};
 
 const UNAVAILABLE: &str = "built without the browser engine (gpui_web's `cef` feature)";
 
@@ -153,6 +153,22 @@ impl WebView {
     pub fn target_id(&self) -> Option<String> {
         None
     }
+
+    pub fn failure(&self) -> Option<LoadFailure> {
+        None
+    }
+
+    pub fn set_navigation_guard(&self, _guard: impl Fn(&str) -> bool + 'static) {}
+
+    pub fn size(&self) -> (f32, f32) {
+        (1280., 800.)
+    }
+
+    pub fn zoom(&self) -> f32 {
+        1.
+    }
+
+    pub fn set_zoom(&self, _zoom: f32) {}
 
     pub fn is_closed(&self) -> bool {
         false

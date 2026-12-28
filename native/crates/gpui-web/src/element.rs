@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::panic::Location;
 use std::rc::Weak;
 
-use cef::{ImplBrowserHost as _, MouseButtonType, MouseEvent};
+use cef::{BrowserHost, ImplBrowserHost as _, MouseButtonType, MouseEvent};
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
@@ -492,6 +492,11 @@ impl WebViewElement {
                     let host = view.page.borrow().host();
                     let Some(host) = host else { return };
                     let flags = crate::input::event_flags(&event.modifiers, &view.pressed);
+                    if event.button == MouseButton::Left
+                        && end_drag(&view.page, &host, &event_at(event.position, flags))
+                    {
+                        return;
+                    }
                     host.send_mouse_click_event(
                         Some(&event_at(event.position, flags)),
                         mouse_button(event.button),
@@ -520,6 +525,9 @@ impl WebViewElement {
                     let Some(host) = host else { return };
                     let flags = crate::input::event_flags(&event.modifiers, &view.pressed);
                     let leave = !hovered && view.pressed.is_empty();
+                    if move_drag(&view.page, &host, &event_at(event.position, flags), hovered) {
+                        return;
+                    }
                     host.send_mouse_move_event(
                         Some(&event_at(event.position, flags)),
                         leave as i32,
@@ -560,6 +568,40 @@ impl WebViewElement {
             }
         });
     }
+}
+
+/// Moves a drag that started in the page along with the pointer. False when
+/// there is none.
+fn move_drag(page: &PageRef, host: &BrowserHost, at: &MouseEvent, inside: bool) -> bool {
+    // CEF answers through `update_drag_cursor`, so the page isn't held.
+    let Some(mut drag) = page.borrow_mut().drag.take() else {
+        return false;
+    };
+    let allowed = drag.allowed;
+    let (entered, mut data) = (std::mem::replace(&mut drag.entered, inside), Clone::clone(&drag.data));
+    page.borrow_mut().drag = Some(drag);
+    if inside {
+        if !entered {
+            host.drag_target_drag_enter(Some(&mut data), Some(at), allowed);
+        }
+        host.drag_target_drag_over(Some(at), allowed);
+    } else if entered {
+        host.drag_target_drag_leave();
+    }
+    true
+}
+
+/// Drops a drag that started in the page where the pointer is.
+fn end_drag(page: &PageRef, host: &BrowserHost, at: &MouseEvent) -> bool {
+    let Some(drag) = page.borrow_mut().drag.take() else {
+        return false;
+    };
+    if drag.entered {
+        host.drag_target_drop(Some(at));
+    }
+    host.drag_source_ended_at(at.x, at.y, drag.operation);
+    host.drag_source_system_drag_ended();
+    true
 }
 
 /// The first keystrokes of the app's shortcuts, which a windowed page must

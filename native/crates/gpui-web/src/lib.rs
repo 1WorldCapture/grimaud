@@ -50,7 +50,7 @@ pub use stub::{
     reserve_devtools_pipe, retry_engine, shutdown, window_background,
 };
 pub use types::{
-    ContextMenu, DialogKind, Disposition, FileChooser, JsDialog, LogLevel, MediaKind,
+    ContextMenu, DialogKind, Disposition, FileChooser, JsDialog, LoadFailure, LogLevel, MediaKind,
     RemoteDebugging, RuntimeOptions, WebViewEvent,
 };
 #[cfg(feature = "cef")]

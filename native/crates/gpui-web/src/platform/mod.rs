@@ -231,8 +231,6 @@ pub(crate) fn switches(mode: Mode) -> Vec<(String, Option<String>)> {
             ));
         }
     }
-    #[cfg(target_os = "macos")]
-    switches.push(("use-mock-keychain".into(), None));
     let _ = mode;
     switches
 }

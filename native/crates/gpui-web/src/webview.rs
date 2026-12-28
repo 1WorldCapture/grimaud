@@ -5,16 +5,16 @@ use std::path::PathBuf;
 
 use cef::*;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, DragMoveEvent, EntityInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Task,
     UTF16Selection, Window, div, px,
 };
 
-use crate::browser::{self, PageEvent, PageRef};
+use crate::browser::{self, Drag, PageEvent, PageRef};
 use crate::element::WebViewElement;
 use crate::runtime::Profile;
-use crate::types::WebViewEvent;
+use crate::types::{LoadFailure, WebViewEvent};
 
 /// On Linux the page's own clipboard can't reach the system's (off-screen,
 /// Chromium has no window of its own to hold it), so copy and paste go
@@ -37,6 +37,9 @@ pub struct WebView {
     pub(crate) hovered: bool,
     pub(crate) modifiers: Modifiers,
     pub(crate) window: Option<AnyWindowHandle>,
+    /// Files dragged in from other apps, while they are over the page.
+    files: Option<Drag>,
+    files_at: Option<MouseEvent>,
     /// A URL to load once the browser exists.
     pending_url: Option<String>,
     error: Option<String>,
@@ -88,6 +91,8 @@ impl WebView {
             hovered: false,
             modifiers: Modifiers::default(),
             window: None,
+            files: None,
+            files_at: None,
             pending_url: None,
             error: None,
             _wake: wake,
@@ -114,6 +119,8 @@ impl WebView {
                 PageEvent::Url => WebViewEvent::UrlChanged,
                 PageEvent::Loading => WebViewEvent::LoadingChanged,
                 PageEvent::Favicon => WebViewEvent::FaviconChanged,
+                PageEvent::LoadFailed => WebViewEvent::LoadFailed,
+                PageEvent::NavigationBlocked(url) => WebViewEvent::NavigationBlocked { url },
                 PageEvent::Popup {
                     page,
                     url,
@@ -241,6 +248,41 @@ impl WebView {
     /// The page's DevTools target id, once [`WebViewEvent::Ready`] came.
     pub fn target_id(&self) -> Option<String> {
         self.page.borrow().target_id.clone()
+    }
+
+    /// Why the main document didn't load, until one does.
+    pub fn failure(&self) -> Option<LoadFailure> {
+        self.page.borrow().failure.clone()
+    }
+
+    /// Asks `guard` before the main frame goes anywhere, whoever sends it:
+    /// a link, a form, a script, a redirect or [`Self::load_url`]. Pages this
+    /// one opens inherit the guard. It must not touch the web view.
+    pub fn set_navigation_guard(&self, guard: impl Fn(&str) -> bool + 'static) {
+        self.page.borrow_mut().guard = Some(std::rc::Rc::new(guard));
+    }
+
+    /// The size the page is laid out for, in logical pixels.
+    pub fn size(&self) -> (f32, f32) {
+        let geometry = self.page.borrow().geometry;
+        (geometry.width, geometry.height)
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.page.borrow().geometry.zoom
+    }
+
+    /// Makes the page `zoom` times its normal size. Chromium keeps one zoom
+    /// per host, so other pages of the same host follow until they navigate.
+    pub fn set_zoom(&self, zoom: f32) {
+        let (host, level) = {
+            let mut page = self.page.borrow_mut();
+            page.geometry.zoom = zoom;
+            (page.host(), page.geometry.zoom_level())
+        };
+        if let Some(host) = host {
+            browser::apply_zoom(&host, level);
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -456,6 +498,58 @@ impl WebView {
         }
     }
 
+    /// Tells the page about files dragged over it from other apps.
+    fn drag_files(&mut self, event: &DragMoveEvent<ExternalPaths>, cx: &App) {
+        let Some(host) = self.host() else { return };
+        let position = event.event.position;
+        if !event.bounds.contains(&position) {
+            if self.files.take().is_some() {
+                host.drag_target_drag_leave();
+            }
+            return;
+        }
+        let at = self.mouse_event(position, event.bounds);
+        if self.files.is_none() {
+            let Some(data) = drag_data_create() else { return };
+            for path in event.drag(cx).paths() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                data.add_file(
+                    Some(&path.to_string_lossy().as_ref().into()),
+                    Some(&name.as_ref().into()),
+                );
+            }
+            let copy = browser::operations(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
+            let mut drag = Drag {
+                data,
+                allowed: copy,
+                operation: copy,
+                entered: true,
+            };
+            host.drag_target_drag_enter(Some(&mut drag.data), Some(&at), copy);
+            self.files = Some(drag);
+        }
+        if let Some(files) = &self.files {
+            host.drag_target_drag_over(Some(&at), files.allowed);
+        }
+        self.files_at = Some(at);
+    }
+
+    fn drop_files(&mut self) {
+        let (Some(_), Some(at), Some(host)) = (self.files.take(), self.files_at.take(), self.host())
+        else {
+            return;
+        };
+        host.drag_target_drop(Some(&at));
+    }
+
+    fn mouse_event(&self, position: gpui::Point<Pixels>, bounds: Bounds<Pixels>) -> MouseEvent {
+        let (x, y) = self.page.borrow().geometry.view_point(
+            f32::from(position.x - bounds.origin.x),
+            f32::from(position.y - bounds.origin.y),
+        );
+        MouseEvent { x, y, modifiers: 0 }
+    }
+
     fn type_text(&self, text: &str) {
         let Some(host) = self.host() else { return };
         for event in crate::input::char_events(text, &self.modifiers) {
@@ -490,6 +584,8 @@ impl Render for WebView {
                 this.modifiers = event.keystroke.modifiers;
                 this.send_key(&event.keystroke, false, false);
             }))
+            .on_drag_move(cx.listener(|this, event, _, cx| this.drag_files(event, cx)))
+            .on_drop(cx.listener(|this, _: &ExternalPaths, _, _| this.drop_files()))
             .child(WebViewElement::new(
                 cx.entity(),
                 self.page.clone(),
@@ -497,6 +593,13 @@ impl Render for WebView {
             ))
     }
 }
+
+/// `CefRange::InvalidRange()`: replace nothing. The range is not optional: given
+/// a null one, CEF silently drops the whole call.
+const NO_REPLACEMENT: cef::Range = cef::Range {
+    from: u32::MAX,
+    to: u32::MAX,
+};
 
 impl EntityInputHandler for WebView {
     fn text_for_range(
@@ -555,7 +658,7 @@ impl EntityInputHandler for WebView {
         let composing = self.page.borrow_mut().ime.composing.take();
         if composing.is_some() {
             if let Some(host) = self.host() {
-                host.ime_commit_text(Some(&text.into()), None, 0);
+                host.ime_commit_text(Some(&text.into()), Some(&NO_REPLACEMENT), 0);
             }
         } else {
             self.type_text(text);
@@ -596,7 +699,7 @@ impl EntityInputHandler for WebView {
         host.ime_set_composition(
             Some(&new_text.into()),
             Some(&[underline]),
-            None,
+            Some(&NO_REPLACEMENT),
             Some(&selection),
         );
     }

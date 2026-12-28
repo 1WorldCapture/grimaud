@@ -24,7 +24,7 @@ use gpui::CursorStyle;
 use crate::platform::Presenter;
 use crate::runtime::{self, Mode, Profile};
 pub(crate) use crate::types::{
-    ContextMenu, DialogKind, Disposition, FileChooser, JsDialog, MediaKind,
+    ContextMenu, DialogKind, Disposition, FileChooser, JsDialog, LoadFailure, MediaKind,
 };
 
 /// An `Rc` that CEF may carry to other threads: it may only be used on the
@@ -108,6 +108,8 @@ pub(crate) struct Geometry {
     /// docs/webview-spikes.md): the view is sized in device pixels at scale
     /// 1, and page zoom brings CSS pixels back to logical size.
     pub device_rect: bool,
+    /// How much larger the app wants the page.
+    pub zoom: f32,
 }
 
 impl Geometry {
@@ -124,13 +126,14 @@ impl Geometry {
         if self.device_rect { 1. } else { self.scale }
     }
 
-    /// The page zoom level that keeps one CSS pixel at one logical pixel.
+    /// The page zoom level that makes one CSS pixel `zoom` logical pixels.
     pub fn zoom_level(&self) -> f64 {
-        if self.device_rect && self.scale > 0. {
-            (self.scale as f64).ln() / 1.2f64.ln()
+        let k = if self.device_rect && self.scale > 0. {
+            self.scale
         } else {
-            0.
-        }
+            1.
+        };
+        (k as f64 * self.zoom as f64).ln() / 1.2f64.ln()
     }
 
     /// View coordinates of a point in logical pixels relative to the page.
@@ -151,6 +154,8 @@ pub(crate) enum PageEvent {
     Url,
     Loading,
     Favicon,
+    LoadFailed,
+    NavigationBlocked(String),
     Popup {
         page: PageRef,
         url: String,
@@ -182,6 +187,20 @@ pub(crate) struct Ime {
     /// Bounds of the composition's characters, in view coordinates.
     pub character_bounds: Vec<Rect>,
     pub composing: Option<std::ops::Range<usize>>,
+}
+
+/// Decides whether the page may go to a URL.
+pub(crate) type NavigationGuard = Rc<dyn Fn(&str) -> bool>;
+
+/// Something dragged over the page: from the page itself, or files from
+/// outside the app.
+pub(crate) struct Drag {
+    pub data: DragData,
+    pub allowed: DragOperationsMask,
+    /// What dropping here would do, as the page last said.
+    pub operation: DragOperationsMask,
+    /// Whether the page was told the drag is over it.
+    pub entered: bool,
 }
 
 pub(crate) struct Page {
@@ -230,6 +249,10 @@ pub(crate) struct Page {
     /// then an automated page's navigation waits, in `deferred_url`.
     pub automation_acknowledged: bool,
     pub deferred_url: Option<String>,
+    pub failure: Option<LoadFailure>,
+    pub guard: Option<NavigationGuard>,
+    /// A drag that started in the page.
+    pub drag: Option<Drag>,
 }
 
 impl Page {
@@ -242,6 +265,7 @@ impl Page {
                 height: 800.,
                 scale: 1.,
                 device_rect: crate::platform::device_rect_default(),
+                zoom: 1.,
             },
             presenter: None,
             url: String::new(),
@@ -270,6 +294,9 @@ impl Page {
             automated: false,
             automation_acknowledged: false,
             deferred_url: None,
+            failure: None,
+            guard: None,
+            drag: None,
         }
     }
 
@@ -332,6 +359,7 @@ pub(crate) fn forget_all() {
             page.presenter = None;
             page.js_dialog = None;
             page.file_dialog = None;
+            page.drag = None;
             page.registrations.clear();
         }
     }
@@ -703,15 +731,37 @@ wrap_render_handler! {
         fn start_dragging(
             &self,
             _browser: Option<&mut Browser>,
-            _drag_data: Option<&mut DragData>,
-            _allowed_ops: DragOperationsMask,
+            drag_data: Option<&mut DragData>,
+            allowed_ops: DragOperationsMask,
             _x: ::std::os::raw::c_int,
             _y: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
-            // Dragging out of the page isn't supported yet; CEF cancels it.
-            0
+            // The element moves and drops it, within the page only: dragging
+            // out to other apps isn't supported.
+            let Some(data) = drag_data else { return 0 };
+            let Some(data) = ImplDragData::clone(data) else { return 0 };
+            data.reset_file_contents();
+            let drag = Drag {
+                data,
+                allowed: allowed_ops,
+                operation: operations(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_NONE),
+                entered: false,
+            };
+            with_page(&self.page, |p| p.drag = Some(drag)).map_or(0, |()| 1)
+        }
+
+        fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
+            with_page(&self.page, |p| {
+                if let Some(drag) = &mut p.drag {
+                    drag.operation = operation;
+                }
+            });
         }
     }
+}
+
+pub(crate) fn operations(mask: cef::sys::cef_drag_operations_mask_t) -> DragOperationsMask {
+    mask.into()
 }
 
 wrap_display_handler! {
@@ -807,12 +857,37 @@ wrap_load_handler! {
 
         fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             if frame.is_some_and(|f| f.is_main() != 0) {
+                // Only a document that loaded gets here.
+                update_page(&self.page, |p| p.failure = None);
                 // Page zoom is per site; each navigation may reset it.
                 let zoom = with_page(&self.page, |p| p.geometry.zoom_level());
                 if let (Some(zoom), Some(host)) = (zoom, browser.and_then(|b| b.host())) {
                     apply_zoom(&host, zoom);
                 }
             }
+        }
+
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            // An aborted load gave way to another one, or to a download.
+            let aborted = error_code == cef::sys::cef_errorcode_t::ERR_ABORTED.into();
+            if aborted || !frame.is_some_and(|f| f.is_main() != 0) {
+                return;
+            }
+            let failure = LoadFailure {
+                url: cef_string(failed_url),
+                error: cef_string(error_text),
+            };
+            update_page(&self.page, move |p| {
+                p.failure = Some(failure);
+                p.push(PageEvent::LoadFailed);
+            });
         }
     }
 }
@@ -907,8 +982,9 @@ wrap_life_span_handler! {
                     user_gesture != 0,
                 ));
                 if let Some(geometry) = with_page(&self.page, |p| p.geometry) {
-                    p.geometry = geometry;
+                    p.geometry = Geometry { zoom: 1., ..geometry };
                 }
+                p.guard = with_page(&self.page, |p| p.guard.clone()).flatten();
                 // What an automated page opens is automated too.
                 p.automated = with_page(&self.page, |p| p.automated).unwrap_or_default();
             }
@@ -956,6 +1032,7 @@ wrap_life_span_handler! {
                 p.registrations.clear();
                 p.js_dialog = None;
                 p.file_dialog = None;
+                p.drag = None;
                 for (_, reply) in p.devtools_calls.drain(..) {
                     reply.send(Err("the page closed".into())).ok();
                 }
@@ -1066,6 +1143,13 @@ wrap_request_handler! {
                 return 0;
             }
             let url = userfree(&request.url());
+            // Links, forms, scripts and redirects all come through here. The
+            // guard runs without holding the page.
+            let guard = with_page(&self.page, |p| p.guard.clone()).flatten();
+            if guard.is_some_and(|guard| !guard(&url)) {
+                update_page(&self.page, move |p| p.push(PageEvent::NavigationBlocked(url)));
+                return 1;
+            }
             with_page(&self.page, |p| {
                 if !p.automated || p.automation_acknowledged {
                     return 0;
@@ -1459,6 +1543,7 @@ mod tests {
             height: 600.,
             scale: 1.5,
             device_rect: true,
+            zoom: 1.,
         };
         assert_eq!(g.view_size(), (1200, 900));
         assert_eq!(g.device_scale_factor(), 1.);
@@ -1472,6 +1557,8 @@ mod tests {
         assert_eq!(n.view_size(), (800, 600));
         assert_eq!(n.device_scale_factor(), 1.5);
         assert_eq!(n.zoom_level(), 0.);
+        let z = Geometry { zoom: 0.8, ..g };
+        assert!((1.2f64.powf(z.zoom_level()) - 1.2).abs() < 1e-6);
     }
 
     #[test]

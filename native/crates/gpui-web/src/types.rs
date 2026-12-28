@@ -52,6 +52,20 @@ pub struct RuntimeOptions {
     /// The executable CEF runs its subprocesses from, when it isn't this
     /// one (tests); it must call [`handle_subprocess`](crate::handle_subprocess) first thing.
     pub subprocess_path: Option<PathBuf>,
+    /// Encrypts cookies with a key of Chromium's own choosing instead of one
+    /// from the login keychain (macOS). For tests, which mustn't ask for the
+    /// keychain. A profile only opens with the kind of key it was made with.
+    pub mock_keychain: bool,
+    /// More command-line switches for Chromium.
+    pub switches: Vec<(String, Option<String>)>,
+}
+
+/// Why a page's main document didn't load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadFailure {
+    pub url: String,
+    /// Chromium's name for the error, e.g. `ERR_NAME_NOT_RESOLVED`.
+    pub error: String,
 }
 
 /// A JavaScript dialog the page opened: `alert`, `confirm`, `prompt` or the
@@ -128,6 +142,12 @@ pub enum WebViewEvent {
     /// Loading started or stopped, or back/forward became (un)available.
     LoadingChanged,
     FaviconChanged,
+    /// The main document didn't load; see [`WebView::failure`].
+    LoadFailed,
+    /// The guard ([`WebView::set_navigation_guard`]) turned a navigation down.
+    NavigationBlocked {
+        url: String,
+    },
     /// The page opened another: a popup, or a link meant for a new tab.
     /// `popup` already shows it; keep it to keep it open.
     NewWindow {

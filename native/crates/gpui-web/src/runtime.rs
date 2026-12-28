@@ -335,13 +335,17 @@ fn start(options: &RuntimeOptions, mode: Mode) -> Result<(), StartFailure> {
         disable_feature(&mut switches, "AsyncDns");
         turn_off_secure_dns(&options.root_cache_dir.join("Local State"));
     }
+    if options.mock_keychain && cfg!(target_os = "macos") {
+        switches.push(("use-mock-keychain".into(), None));
+    }
+    switches.extend(options.switches.iter().cloned());
     crate::browser::set_switches(switches);
     crate::browser::set_allow_local_network(options.allow_local_network);
 
     let args = Args::new();
     let mut app = crate::browser::app();
     let settings = Settings {
-        no_sandbox: 1,
+        no_sandbox: 0,
         external_message_pump: 1,
         windowless_rendering_enabled: 1,
         root_cache_path: path_string(&options.root_cache_dir),
@@ -626,6 +630,8 @@ mod tests {
                         system_dns: false,
                         allow_local_network: false,
                         subprocess_path: None,
+                        mock_keychain: true,
+                        switches: Vec::new(),
                     },
                     state,
                     live: Default::default(),
