@@ -1,0 +1,173 @@
+//! 自动测试用的命令，见 control.rs。坐标都相对窗口左上角。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use crate::chat::Item;
+use crate::ime;
+use crate::shell::Shell;
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// 自动测试时窗口在后台，有些只在前台生效的行为也要能测到
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn serve(requests: async_channel::Receiver<crate::control::Request>, shell: Entity<Shell>, window: AnyWindowHandle, cx: &mut App) {
+    ENABLED.store(true, Ordering::Relaxed);
+    cx.spawn(async move |cx| {
+        while let Ok((line, reply)) = requests.recv().await {
+            let value = match run(&line, &shell, window, cx).await {
+                Ok(value) => json!({ "ok": value }),
+                Err(error) => json!({ "error": error }),
+            };
+            reply.send(value).await.ok();
+        }
+    })
+    .detach();
+}
+
+fn fail(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<Value, String> {
+    let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let point = || {
+        let (x, y) = rest.split_once(' ').ok_or("要写 x y")?;
+        let number = |text: &str| text.trim().parse::<f32>().map_err(fail);
+        Ok::<_, String>(gpui_kit::point(px(number(x)?), px(number(y)?)))
+    };
+    match command {
+        "status" => return window.update(cx, |_, window, cx| status(shell.read(cx), window, cx)).map_err(fail),
+        "eval" => {
+            let task = window
+                .update(cx, |_, _, cx| shell.read(cx).panel().map(|panel| panel.read(cx).page().read(cx).evaluate(rest, cx)))
+                .map_err(fail)?
+                .ok_or("没有打开网页")?;
+            return task.await;
+        }
+        "select" => {
+            let index = rest.trim().parse::<usize>().map_err(fail)?;
+            window
+                .update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        let id = shell.store().apps().get(index).map(|app| app.id.clone()).ok_or("没有这个应用")?;
+                        shell.select(&id, window, cx);
+                        Ok::<_, String>(())
+                    })
+                })
+                .map_err(fail)??;
+        }
+        "add" => {
+            let (name, url) = rest.split_once('=').ok_or("要写 名字=网址")?;
+            window
+                .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.add_web(url, name, window, cx)))
+                .map_err(fail)?
+                .map_err(fail)?;
+        }
+        "remove" => {
+            window
+                .update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        if let Some(id) = shell.selected().map(|app| app.id.clone()) {
+                            shell.remove(&id, window, cx);
+                        }
+                    })
+                })
+                .map_err(fail)?;
+        }
+        "focus" => {
+            window
+                .update(cx, |_, window, cx| {
+                    let shell = shell.read(cx);
+                    let focus = match rest {
+                        "page" => shell.panel().map(|panel| panel.read(cx).page().focus_handle(cx)),
+                        _ => shell.chat().map(|chat| chat.read(cx).composer().focus_handle(cx)),
+                    };
+                    if let Some(focus) = focus {
+                        focus.focus(window, cx);
+                    }
+                })
+                .map_err(fail)?;
+        }
+        "mark" | "commit" => {
+            let input = if command == "mark" { ime::Input::Mark(rest.into()) } else { ime::Input::Commit(rest.into()) };
+            window.update(cx, |_, window, _| ime::send(window, input)).map_err(fail)??;
+        }
+        "key" => {
+            let keystroke = Keystroke::parse(rest).map_err(fail)?;
+            let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;
+            return Ok(json!(handled));
+        }
+        "move" | "drag" => {
+            let (position, pressed) = (point()?, (command == "drag").then_some(MouseButton::Left));
+            window.update(cx, |_, window, cx| mouse_move(position, pressed, window, cx)).map_err(fail)?;
+        }
+        "down" | "up" | "click" => {
+            let position = point()?;
+            window
+                .update(cx, |_, window, cx| {
+                    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
+                    if command != "up" {
+                        mouse_move(position, None, window, cx);
+                        let event = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+                        window.dispatch_event(PlatformInput::MouseDown(event), cx);
+                    }
+                    if command != "down" {
+                        let event = MouseUpEvent { button, position, modifiers, click_count };
+                        window.dispatch_event(PlatformInput::MouseUp(event), cx);
+                    }
+                })
+                .map_err(fail)?;
+        }
+        "dark" | "light" => cx.update(|cx| {
+            let mode = if command == "dark" { ThemeMode::Dark } else { ThemeMode::Light };
+            Theme::change(mode, None, cx);
+            cx.refresh_windows();
+        }),
+        "quit" => cx.update(|cx| cx.quit()),
+        _ => return Err(format!("不认识的命令：{command}")),
+    }
+    Ok(json!(true))
+}
+
+fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
+    let panel = shell.panel().map(|panel| panel.read(cx));
+    let page = panel.map(|panel| panel.page().read(cx));
+    let chat = shell.chat().map(|chat| chat.read(cx));
+    let size = window.viewport_size();
+    json!({
+        "pid": std::process::id(),
+        "chromium": gpui_web::chromium_version(),
+        "engineError": gpui_web::engine_error(),
+        "apps": shell.store().apps(),
+        "selected": shell.selected().map(|app| app.name.clone()),
+        "url": page.map(|page| page.url()),
+        "title": page.map(|page| page.title()),
+        "loading": page.map(|page| page.is_loading()),
+        "zoom": page.map(|page| page.zoom()),
+        "pageSize": page.map(|page| page.size()),
+        "failure": panel.and_then(|panel| panel.failure(cx)),
+        "popup": panel.is_some_and(|panel| panel.has_popup()),
+        "bar": panel.is_some_and(|panel| panel.bar_is_open()),
+        "notice": panel.is_some_and(|panel| panel.has_notice()),
+        "address": panel.map(|panel| panel.address().read(cx).value().to_string()),
+        "composer": chat.map(|chat| chat.composer().read(cx).value().to_string()),
+        "messages": chat.map(|chat| chat.items().iter().filter_map(|item| match item {
+            Item::User(text) => Some(text.clone()),
+            Item::Notice(_) => None,
+        }).collect::<Vec<_>>()),
+        "size": [f32::from(size.width), f32::from(size.height)],
+        "panelLeft": shell.panel_left(),
+    })
+}
+
+fn mouse_move(position: Point<Pixels>, pressed_button: Option<MouseButton>, window: &mut Window, cx: &mut App) {
+    let event = MouseMoveEvent { position, pressed_button, modifiers: Modifiers::default() };
+    window.dispatch_event(PlatformInput::MouseMove(event), cx);
+}

@@ -1,0 +1,39 @@
+[package]
+name = "grimaud"
+version = "0.2.0"
+edition = "2024"
+publish = false
+default-run = "grimaud"
+
+[features]
+default = ["cef"]
+cef = ["gpui_web/cef"]
+# 只做类型检查，不下载 Chromium
+dox = ["gpui_web/dox"]
+
+[dependencies]
+gpui_web = { path = "crates/gpui-web", default-features = false }
+gpui-kit = "=0.7.1"
+gpui = { package = "gpui-pre", version = "=0.3.8" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = "2"
+raw-window-handle = "0.6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSRange", "NSGeometry"] }
+dispatch2 = "0.3"
+cef = { version = "=154.5.0", default-features = false, features = ["build-util", "sandbox"] }
+semver = "1"
+
+[workspace]
+members = ["crates/gpui-web"]
+
+[profile.release]
+debug = 1
