@@ -146,7 +146,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         titlebar: Some(TitlebarOptions {
             title: Some("Grimaud".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(8.), px(15.))),
+            traffic_light_position: Some(point(px(6.), px(15.))),
         }),
         ..Default::default()
     };

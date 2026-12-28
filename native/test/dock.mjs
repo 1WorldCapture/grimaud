@@ -57,11 +57,9 @@ try {
   assert.equal(await shape(), "[a b] c d");
   assert.equal((await status()).dock[0].name, "Demo", "同一家网站，自动起名");
   await sleep(400);
-  // 只有 Mac 上能模拟打字，别的系统就用自动起的名字
-  const name = process.platform === "darwin" ? "Google" : "Demo";
-  if (process.platform === "darwin") await app.send(`commit ${name}`);
+  await app.send("type Google");
   await app.send("key enter");
-  await until(async () => (await status()).dock[0].name === name, "改名", 3000);
+  await until(async () => (await status()).dock[0].name === "Google", "改名", 3000);
   await sleep(500);
   console.log("✓ 拖到一起成组，能起名字");
 
@@ -74,10 +72,27 @@ try {
   await until(async () => (await status()).dock[0].open, "展开", 3000);
   console.log("✓ 收起、展开，拖进收起的组");
 
+  // 添加应用也能用回车；填错了对话框要留着
+  await app.send("key cmd-n");
+  await sleep(500);
+  await app.send("type file:x");
+  await app.send("key enter");
+  await sleep(500);
+  assert.equal((await status()).apps.length, 4);
+  await app.send("key secondary-a");
+  await app.send("type 127.0.0.1:9");
+  await app.send("key enter");
+  await until(async () => (await status()).apps.length === 5, "回车添加", 3000);
+  await sleep(500);
+  assert.equal(await shape(), "[a b c] d " + (await status()).apps[4].id, "只加了一个，排在最后");
+  await app.send("remove");
+  await sleep(300);
+  console.log("✓ 对话框里按回车就提交，填错了不关");
+
   await app.quit();
   app = await openApp(bundle, { data, background: true });
   assert.equal(await shape(), "[a b c] d");
-  assert.equal((await status()).dock[0].name, name);
+  assert.equal((await status()).dock[0].name, "Google");
   assert.equal(JSON.parse(await readFile(join(data, "apps.json"), "utf8")).length, 4);
   console.log("✓ 重开后还在");
 

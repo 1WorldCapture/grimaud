@@ -10,6 +10,7 @@ use std::sync::Arc;
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    dialog::Dialog,
     h_flex,
     notification::Notification,
     v_flex,
@@ -290,7 +291,7 @@ impl Shell {
             }
         }));
         let focus = form.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("添加应用").w(px(440.)).child(form.clone()));
+        window.open_dialog(cx, move |dialog, _, _| form_dialog(dialog, "添加应用").w(px(440.)).child(form.clone()));
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
@@ -299,7 +300,7 @@ impl Shell {
         self.dialog = Some(cx.subscribe_in(&form, window, |_, _, _: &Done, window, cx| window.close_all_dialogs(cx)));
         self.settings = Some(form.downgrade());
         let focus = form.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("模型设置").w(px(460.)).child(form.clone()));
+        window.open_dialog(cx, move |dialog, _, _| form_dialog(dialog, "模型设置").w(px(460.)).child(form.clone()));
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
@@ -418,6 +419,11 @@ impl Shell {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
     }
+}
+
+/// 对话框自己也响应回车，默认是直接关掉，填的内容就丢了。回车交给表单处理，提交成功后再关。
+fn form_dialog(dialog: Dialog, title: &'static str) -> Dialog {
+    dialog.title(title).on_ok(|_, _, _| false)
 }
 
 fn close(panel: &Panel, cx: &mut App) {

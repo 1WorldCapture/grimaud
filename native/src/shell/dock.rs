@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Shell, drag_area};
+use super::{Shell, drag_area, form_dialog};
 use crate::dock::{Group, Item, Place};
 use crate::group_name::{GroupName, Named};
 use crate::theme::{app_icon, app_tile};
@@ -120,7 +120,7 @@ impl Shell {
             cx.notify();
         }));
         let focus = form.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("给这个组起个名字").w(px(340.)).child(form.clone()));
+        window.open_dialog(cx, move |dialog, _, _| form_dialog(dialog, "给这个组起个名字").w(px(340.)).child(form.clone()));
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 

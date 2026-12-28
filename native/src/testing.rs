@@ -131,6 +131,14 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             let handled = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;
             return Ok(json!(handled));
         }
+        // 按键盘打字，不经过输入法
+        "type" => {
+            for letter in rest.chars() {
+                let text = letter.to_string();
+                let keystroke = Keystroke { key: text.to_lowercase(), key_char: Some(text), ..Default::default() };
+                window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(fail)?;
+            }
+        }
         "move" | "drag" => {
             let (position, pressed) = (point()?, (command == "drag").then_some(MouseButton::Left));
             window.update(cx, |_, window, cx| mouse_move(position, pressed, window, cx)).map_err(fail)?;
