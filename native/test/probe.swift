@@ -13,6 +13,12 @@ func path(of pid: pid_t) -> String {
     return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
 }
 
+/// Chromium 启动时会给自己做一个校验签名用的副本，系统有时报的是副本的路径
+func isApp(_ pid: pid_t, _ bundle: String) -> Bool {
+    let path = path(of: pid)
+    return path.hasPrefix(bundle + "/") || path.contains("/com.grimaud.desktop.code_sign_clone/")
+}
+
 func windowOwners() -> Set<pid_t> {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     return Set(list.compactMap { window in
@@ -40,7 +46,7 @@ case "launch":
     let start = Date()
     try open.run()
     while Date().timeIntervalSince(start) < 30 {
-        for pid in windowOwners().subtracting(before) where path(of: pid).hasPrefix(bundle + "/") {
+        for pid in windowOwners().subtracting(before) where isApp(pid, bundle) {
             let shown = Date()
             print("{\"pid\":\(pid),\"startedAt\":\(start.timeIntervalSince1970 * 1000),\"windowMs\":\(shown.timeIntervalSince(start) * 1000)}")
             exit(0)
