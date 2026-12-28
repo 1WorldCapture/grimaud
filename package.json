@@ -1,0 +1,42 @@
+{
+  "name": "grimaud",
+  "productName": "Grimaud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "把现有应用放进同一个工作台，每个应用配一个常驻 agent",
+  "main": "./out/main/index.js",
+  "dependencies": {
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@trycua/cua-driver": "^0.87.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc",
+    "test": "vitest run --dir test/unit",
+    "test:e2e": "npm run build && node test/e2e/run.mjs",
+    "pack": "npm run build && electron-builder --dir --publish never",
+    "pack:dev": "npm run build && electron-builder --dir --publish never -c.extraMetadata.main=dev-shell.mjs"
+  }
+}
