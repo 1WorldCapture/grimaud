@@ -103,6 +103,7 @@ try {
   });
   await step("Cmd+L 打开地址栏，输入网址能到，Esc 收起", async () => {
     await app.send("key cmd-l");
+    await until(async () => (await status()).bar, "地址栏打开", 3000);
     await sleep(300);
     await app.send(`commit ${site.base}/home`);
     await until(async () => (await status()).address === `${site.base}/home`, "网址整个换掉", 3000);
@@ -171,6 +172,8 @@ try {
 
   await step("登录弹窗能把结果传回原来的页面", async () => {
     await go("/opener");
+    // 网页画出第一帧之前，Chromium 会丢掉点击
+    await evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))");
     await app.send(`click ${left + 100} 100`);
     await until(async () => (await status()).popup, "弹窗打开");
     await until(async () => (await evaluate("typeof hasOpener !== 'undefined' && hasOpener")) === true, "弹窗连着原页面");

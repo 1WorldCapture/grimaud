@@ -107,7 +107,8 @@ mod platform {
 
     enum Slot {
         Starting,
-        Running(Running),
+        /// 留着它，画面才不会停
+        Running(#[expect(dead_code)] Running),
         /// 还没启动好就不要了
         Dropped,
     }

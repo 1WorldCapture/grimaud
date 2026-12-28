@@ -23,7 +23,7 @@ jobs:
       run: { working-directory: native }
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libx11-xcb-dev libssl-dev libxi-dev libxtst-dev
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libx11-xcb-dev libssl-dev libxi-dev libxtst-dev libfontconfig-dev
       - uses: actions/cache@v4
         with:
           path: |

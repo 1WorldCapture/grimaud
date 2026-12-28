@@ -22,6 +22,13 @@ pub fn serve(requests: async_channel::Receiver<crate::control::Request>, shell: 
     ENABLED.store(true, Ordering::Relaxed);
     cx.spawn(async move |cx| {
         while let Ok((line, reply)) = requests.recv().await {
+            // 窗口被别的窗口盖住时系统不让它画，点击就会按旧的界面算，所以先画一遍
+            window
+                .update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .ok();
             let value = match run(&line, &shell, window, cx).await {
                 Ok(value) => json!({ "ok": value }),
                 Err(error) => json!({ "error": error }),
