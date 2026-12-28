@@ -5,6 +5,12 @@ import { parseWebUrl } from "../shared/url-policy";
 /** 所有应用共用这一个 profile：登录一次 Google，处处可用。 */
 export const SHARED_PARTITION = "persist:grimaud";
 
+/**
+ * 关掉通行密钥。Electron 能收到请求，但在 macOS 上没有 Apple 的浏览器授权就弹不出系统窗口，页面会一直等。
+ * 关掉后网站知道这里不支持，会改用密码等方式。代价是 USB 安全密钥也不能用。
+ */
+const WEB_PREFERENCES = { partition: SHARED_PARTITION, sandbox: true, contextIsolation: true, disableBlinkFeatures: "WebAuth" };
+
 const GRANTED_PERMISSIONS = new Set(["fullscreen", "clipboard-sanitized-write", "pointerLock"]);
 
 export function setUpSharedSession(): void {
@@ -33,7 +39,7 @@ export class WebViews {
     if (existing) return existing;
 
     const view = new WebContentsView({
-      webPreferences: { partition: SHARED_PARTITION, sandbox: true, contextIsolation: true, backgroundThrottling: false },
+      webPreferences: { ...WEB_PREFERENCES, backgroundThrottling: false },
     });
     const contents = view.webContents;
     this.views.set(app.id, view);
@@ -53,7 +59,7 @@ export class WebViews {
       if (disposition === "new-window" && (target || url === "about:blank")) {
         return {
           action: "allow",
-          overrideBrowserWindowOptions: { width: 520, height: 680, webPreferences: { partition: SHARED_PARTITION, sandbox: true } },
+          overrideBrowserWindowOptions: { width: 520, height: 680, webPreferences: WEB_PREFERENCES },
         };
       }
       if (target) void contents.loadURL(target.href).catch(() => {});

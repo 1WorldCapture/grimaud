@@ -69,6 +69,7 @@ export async function run(shots) {
     await ui.getByLabel("名称（可不填）").fill("邮箱");
     await ui.locator("dialog button.primary").click();
     await until(() => inPage(app, "/mail", "document.body.innerText.includes('未登录')"), "第一个应用打开");
+    assert.equal(await inPage(app, "/mail", "typeof PublicKeyCredential"), "undefined", "网页知道这里不支持通行密钥");
 
     // 在一个应用里登录，另一个应用打开时就已经登录
     await inPage(app, "/mail", `location.href = "${site.base}/login"`);
