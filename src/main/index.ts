@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, net, shell } from "electron";
+import { app, BrowserWindow, ipcMain, nativeImage, net, shell } from "electron";
 import { join } from "node:path";
 import type { Bounds, DesktopAppConfig, GrimaudApi, MainEvent, NewApp, WebAppConfig } from "../shared/types";
 import { parseWebUrl } from "../shared/url-policy";
@@ -142,6 +142,9 @@ if (app.requestSingleInstanceLock()) {
   });
   // 不能在顶层 await：Electron 要等入口模块执行完才会触发 ready
   void app.whenReady().then(() => {
+    // 开发时的包可能还是旧图标，运行时再设一次
+    const icon = nativeImage.createFromPath(join(import.meta.dirname, "../../build/icon.png"));
+    if (!icon.isEmpty()) app.dock?.setIcon(icon);
     setUpSharedSession();
     createWindow();
   });
