@@ -60,7 +60,8 @@ export async function startSite(port = 0) {
       headers["set-cookie"] = ["user=demo; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax", "session=now; Path=/; HttpOnly"];
     }
     if (url.pathname === "/away") return response.writeHead(302, { location: `http://localhost:${server.address().port}/home` }).end();
-    if (["/icon.png", "/favicon.ico"].includes(url.pathname)) return response.writeHead(200, { "content-type": "image/png" }).end(ICON);
+    if (["/icon.png", "/favicon.ico", "/apple-touch-icon.png"].includes(url.pathname)) return response.writeHead(200, { "content-type": "image/png" }).end(ICON);
+    if (url.pathname === "/icon.svg") return response.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="blue"/></svg>');
     if (url.pathname === "/file") {
       return response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="grimaud-test.bin"' }).end("grimaud");
     }
@@ -134,7 +135,9 @@ const FORM = `<!doctype html><meta charset="utf-8"><title>表单</title><h1>填�
 <form action="/done"><label>内容 <input name="q"></label><select aria-label="分类"><option>工作</option><option>私人</option></select></form>
 <button onclick="document.title='点到了'">点我</button><button onclick="alert('小心'); document.title='弹过了'">弹框</button><a href="OTHER">别的网站</a>`;
 
-const PAGES = { "/animate": ANIMATED, "/wide": WIDE, "/opener": OPENER, "/child": CHILD };
+const SVG_ICON = `<!doctype html><meta charset="utf-8"><title>只写了 SVG 图标</title><link rel="icon" href="/icon.svg">`;
+
+const PAGES = { "/svg": SVG_ICON, "/animate": ANIMATED, "/wide": WIDE, "/opener": OPENER, "/child": CHILD };
 
 /** 连上应用的控制口 */
 export async function control(port) {

@@ -22,22 +22,24 @@ const LOADING_TRIES: usize = 5;
 const AWAY_TRIES: usize = 3;
 const DEADLINE: Duration = Duration::from_secs(45);
 
-/// 在页面里运行，返回图标地址，大的在前
+/// 在页面里运行，返回图标地址，按该试的先后排
 const CANDIDATES: &str = r#"(() => {
-  const found = [];
+  const big = [], vector = [], small = [];
   for (const link of document.querySelectorAll("link[rel][href]")) {
     const kinds = link.rel.toLowerCase().split(/\s+/);
     const touch = kinds.some((kind) => kind.startsWith("apple-touch-icon"));
     if (!touch && !kinds.includes("icon")) continue;
     if (link.media && !matchMedia(link.media).matches) continue;
-    const sizes = [...link.sizes].map((size) => size === "any" ? 512 : parseInt(size) || 0);
-    found.push({ url: link.href, size: Math.max(0, ...sizes) || (touch ? 180 : 0) });
+    if (!/^(https?:|data:image\/)/.test(link.href)) continue;
+    const size = Math.max(0, ...[...link.sizes].map((size) => parseInt(size) || 0)) || (touch ? 180 : 0);
+    const svg = link.type === "image/svg+xml" || /^data:image\/svg|\.svg([?#]|$)/i.test(link.href);
+    (svg ? vector : size >= 96 ? big : small).push({ url: link.href, size });
   }
-  found.sort((a, b) => b.size - a.size);
-  const declared = found.map(({ url }) => url).filter((url) => /^(https?:|data:image\/)/.test(url));
+  const urls = (list) => list.sort((a, b) => b.size - a.size).slice(0, 3).map(({ url }) => url);
   // 有的网站放了大图标，却没在页面里写
-  const usual = ["/apple-touch-icon.png", "/favicon.ico"].map((path) => new URL(path, location.origin).href);
-  return [...declared.slice(0, 5), ...usual];
+  const usual = (path) => new URL(path, location.origin).href;
+  // SVG 总能画得很大，里面却可能只嵌了一张小图，所以排在大图标后面
+  return [...urls(big), usual("/apple-touch-icon.png"), ...urls(vector), ...urls(small), usual("/favicon.ico")];
 })()"#;
 
 /// 在后台打开网站，取到图标就关掉，用户看不到。登录状态和应用共用。

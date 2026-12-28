@@ -87,15 +87,17 @@ try {
 
     // 没点开过，图标也要有。第二个会跳到别的网站去登录，要用它自己网站的图标
     model.play([
-      [tool("add_web_app", { url: `${site.base}/home`, name: "有图标" }), tool("add_web_app", { url: `${site.base}/away`, name: "要登录" })],
+      [tool("add_web_app", { url: `${site.base}/home`, name: "有图标" }), tool("add_web_app", { url: `${site.base}/away`, name: "要登录" }), tool("add_web_app", { url: `${site.base}/svg`, name: "只写了 SVG" })],
       [say("加好了。")],
     ]);
-    s = await talk("加两个网页");
+    s = await talk("加几个网页");
     assert.equal(s.selected, null);
-    for (const { id, name } of s.apps.slice(-2)) await until(() => iconOf(id), `${name}的图标`, 30_000);
+    for (const { id, name } of s.apps.slice(-3)) await until(() => iconOf(id), `${name}的图标`, 30_000);
+    const [declared, , svg] = await Promise.all(s.apps.slice(-3).map(({ id }) => readFile(iconFile(id))));
+    assert.ok(svg.equals(declared), "SVG 里可能只嵌了小图，先用网站的大图标");
     model.play([
       [tool("list_apps")],
-      (body) => { assert.match(lastText(body), /GitHub \| 网页 \| \S+ \| 还没取到图标\n[^]*有图标 \| 网页 \| \S+\n要登录 \| 网页 \| \S+$/); return [say("好。")]; },
+      (body) => { assert.match(lastText(body), /GitHub \| 网页 \| \S+ \| 还没取到图标\n[^]*有图标 \| 网页 \| \S+\n要登录 \| 网页 \| \S+\n只写了 SVG \| 网页 \| \S+$/); return [say("好。")]; },
     ]);
     await talk("看看图标");
     console.log("✓ 添加网页后自动取到图标，不用先打开");
