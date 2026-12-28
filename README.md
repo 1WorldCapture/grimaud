@@ -6,14 +6,12 @@
 
 ## 运行
 
-需要 Node.js 22.12 以上。
-
 ```bash
 npm install
 npm run dev
 ```
 
-第一次使用点左下角“设置”，填 Claude API 密钥（也可以用 `ANTHROPIC_API_KEY` 环境变量）。只看网页和窗口画面不需要密钥。
+需要 Node.js 22.19 以上。第一次使用点左下角“设置”，填 base URL 和 API key，连通后会拉取模型列表，选一个作为所有应用共用的默认模型。支持兼容 OpenAI 或 Anthropic 接口的服务，包括本机的 Ollama、LM Studio 等。模型要支持工具调用。只看网页和窗口画面不需要设置。
 
 用桌面软件要给两项系统授权：辅助功能、屏幕录制。请先打包再用，这样权限只给 Grimaud 自己：
 
@@ -22,7 +20,9 @@ npm run pack
 open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 ```
 
-用 `npm run dev` 启动时，macOS 会把权限算在启动它的终端名下，范围太大。打包用的是本机临时签名，重新打包后要重新授权。
+用 `npm run dev` 启动时，macOS 会把权限算在启动它的终端名下，范围太大。
+
+在右侧面板点“去授权”，会打开系统设置和一个悬浮窗，把里面的 Grimaud 图标拖进列表就行。打包用的是本机临时签名，重新打包后要重新授权。
 
 开发时用 `npm run pack:dev`：打出来的只是外壳，代码从仓库的 `out/` 加载，之后改代码只要 `npm run build`，不用重新授权。能改这个仓库的程序也就能用到 Grimaud 的系统权限，所以只用于开发。
 
@@ -30,19 +30,24 @@ open dist/mac-arm64/Grimaud.app   # Intel Mac 是 dist/mac/Grimaud.app
 
 - **网页**：Electron 内嵌的 Chromium（`src/main/web-views.ts`）。所有应用共用一个 profile，登录一次处处可用。agent 干活时才通过 Chrome 调试接口连上页面（`src/main/browser-toolset.ts`）。
 - **桌面软件**：[Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 在后台点击和输入（`src/main/desktop.ts`），画面用 Chromium 的窗口捕获投进面板（`src/renderer/src/DesktopPanel.tsx`）。Cua Driver 的使用数据上报已关掉。
-- **agent**：每个应用一个（`src/main/agent.ts`）。对话、记忆和技能存在本机的 `~/Library/Application Support/Grimaud/apps/<应用>/`。工具循环在本机跑，页面内容会发给 Claude API。
+- **agent**：每个应用一个（`src/main/agent.ts`），用 [Pi](https://github.com/earendil-works/pi) 的 SDK 跑循环、重试、保存和压缩对话。Pi 自带的命令行和文件工具全部关掉，只给我们自己的工具。对话、记忆和技能存在本机的 `~/Library/Application Support/Grimaud/apps/<应用>/`，页面内容会发给你设置的模型服务。
+- **模型**：`src/main/models.ts`。先按 OpenAI 格式拉模型列表，不行再按 Anthropic 格式；保存前会真的发一句话试用。
+- **授权悬浮窗**：`src/main/permission-guide.ts`。
 
 ## 安全
 
 - agent 默认只能操作自己应用的网站，去别的网站要先问。点链接和跳转也会被拦。
 - 操作桌面软件前要用户允许，允许在退出前有效。
 - 发消息、付款、删除这类操作，靠提示词要求 agent 先确认，**没有代码层面的强制拦截**。
+- API key 用系统钥匙串加密，只发给它对应的服务，换了地址要重新填。
 - 后台操作失败时不会自动改成前台操作。
 
 ## 已知限制
 
 - Google 登录还没有用真实账号验证过。
 - 桌面软件的窗口画面和系统授权已在 Mac 上验证，后台操作还没有。
+- 模型部分只用假的模型服务测过，还没有接真实服务。
+- 授权悬浮窗的拖拽还没有在 Mac 上验证。
 - 每个网页应用只有一个标签页。登录弹窗能用，但 agent 看不到弹窗里的内容。
 - agent 读不到跨域 iframe 的结构，只能看截图按坐标点。
 - 窗口最小化后没有画面。

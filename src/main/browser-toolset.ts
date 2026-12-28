@@ -1,37 +1,13 @@
-import {
-  BetaAbstractBrowserToolset20260801,
-  type BetaBrowserNavigateResult,
-  type BetaBrowserToolsetOptions,
-  type BetaScreenshotResult,
-  type BetaToolsetCallContext,
-  ToolError,
-} from "@anthropic-ai/sdk/helpers/beta/toolsets";
-import type {
-  BetaBrowserClickTarget,
-  BetaBrowserDoubleClickInput,
-  BetaBrowserFormInputInput,
-  BetaBrowserHoverInput,
-  BetaBrowserKeyInput,
-  BetaBrowserLeftClickInput,
-  BetaBrowserNavigateInput,
-  BetaBrowserReadPageInput,
-  BetaBrowserRightClickInput,
-  BetaBrowserScrollInput,
-  BetaBrowserScrollToInput,
-  BetaBrowserTripleClickInput,
-  BetaBrowserTypeInput,
-  BetaBrowserWaitInput,
-} from "@anthropic-ai/sdk/resources/beta";
 import { nativeImage, type WebContents } from "electron";
 import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
 import { type Chord, type Modifier, parseKeys, parseModifiers } from "../shared/keys";
 import { parseWebUrl } from "../shared/url-policy";
 import { type AXNode, AxRefs, renderAxTree } from "./ax-tree";
+import { type AgentTool, defineTool, ToolError, type ToolOutput, WAIT } from "./tools";
 
-type Ctx = BetaToolsetCallContext;
-type StateChange = NonNullable<Awaited<ReturnType<BetaBrowserToolsetOptions["browserState"]>>["state_changes"]>[number];
+type Target = { ref: string } | { x: number; y: number };
 
-const TAB = "main";
 const MAX_SCREENSHOT_EDGE = 1568;
 const MAX_TEXT = 50_000;
 const MODIFIER_BITS: Record<Modifier, number> = { alt: 1, ctrl: 2, cmd: 4, shift: 8 };
@@ -39,7 +15,7 @@ const MODIFIER_BITS: Record<Modifier, number> = { alt: 1, ctrl: 2, cmd: 4, shift
 /** 通过 Chrome 调试接口操作一个内嵌网页。只在 agent 干活时连接，用户自己登录时页面上没有调试器。 */
 export class PageDriver {
   private readonly refs = new AxRefs();
-  private changes: StateChange[] = [];
+  private notices: string[] = [];
   private scale = 1;
   private lastStatus: number | null = null;
 
@@ -59,12 +35,12 @@ export class PageDriver {
     const url = parseWebUrl(event.url);
     if (url && this.isHostAllowed(url.hostname)) return;
     event.preventDefault();
-    this.changes.push({ type: "navigation_refused" });
+    this.notices.push(`页面想跳转到 ${url?.hostname ?? "别的地址"}，已拦下。确实需要去的话，用 navigate 打开，会先问用户`);
   };
 
   private readonly onMessage = (_event: unknown, method: string, params: { type: string; message: string }) => {
     if (method !== "Page.javascriptDialogOpening") return;
-    this.changes.push({ type: "dialog_dismissed", kind: params.type, message: params.message } as StateChange);
+    this.notices.push(`页面弹出 ${params.type} 对话框，已取消：${params.message.slice(0, 500)}`);
     void this.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
   };
 
@@ -109,13 +85,11 @@ export class PageDriver {
     return this.contents.getURL();
   }
 
-  state() {
-    const state_changes = this.changes;
-    this.changes = [];
-    return {
-      tabs: [{ tab_id: TAB, title: this.contents.getTitle(), url: this.url(), active: true }],
-      state_changes,
-    };
+  /** 每一步之后告诉 agent 现在在哪个页面、刚才发生了什么。 */
+  state(): string {
+    const notices = this.notices;
+    this.notices = [];
+    return [`当前页面：${this.contents.getTitle()} ${this.url()}`, ...notices].join("\n");
   }
 
   /** 操作之后等页面稳定，否则下一次读取会读到旧页面。 */
@@ -124,7 +98,7 @@ export class PageDriver {
     for (let waited = 0; this.contents.isLoadingMainFrame() && waited < 10_000; waited += 100) await sleep(100);
   }
 
-  async navigate(target: string): Promise<BetaBrowserNavigateResult> {
+  async navigate(target: string): Promise<string> {
     const history = this.contents.navigationHistory;
     this.lastStatus = null;
     if (target === "back" || target === "forward") {
@@ -146,7 +120,7 @@ export class PageDriver {
       if (failure) throw new ToolError(`打不开这个网址：${failure.message}`);
     }
     await this.settle();
-    return { url: this.url(), title: this.contents.getTitle(), status: this.lastStatus ?? undefined };
+    return this.lastStatus ? `已打开，HTTP ${this.lastStatus}` : "已打开";
   }
 
   private async viewport(): Promise<{ width: number; height: number }> {
@@ -154,7 +128,7 @@ export class PageDriver {
     return { width: metrics.cssLayoutViewport.clientWidth, height: metrics.cssLayoutViewport.clientHeight };
   }
 
-  async screenshot(): Promise<BetaScreenshotResult> {
+  async screenshot(): Promise<NonNullable<ToolOutput["image"]>> {
     const { width, height } = await this.viewport();
     const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format: "png" });
     this.scale = Math.min(1, MAX_SCREENSHOT_EDGE / Math.max(width, height));
@@ -162,12 +136,12 @@ export class PageDriver {
     const image = nativeImage
       .createFromBuffer(Buffer.from(data, "base64"))
       .resize({ width: Math.round(width * this.scale), height: Math.round(height * this.scale), quality: "best" });
-    return { data: image.toJPEG(80).toString("base64"), mediaType: "image/jpeg" };
+    return { data: image.toJPEG(80).toString("base64"), mimeType: "image/jpeg" };
   }
 
   private nodeId(ref: string): number {
     const id = this.refs.node(ref);
-    if (id === undefined) throw new ToolError(`${ref} is stale or not found on the current page. Re-read the page to get fresh references.`);
+    if (id === undefined) throw new ToolError(`${ref} 已经失效或不在当前页面，请重新读取页面`);
     return id;
   }
 
@@ -177,8 +151,8 @@ export class PageDriver {
     });
   }
 
-  private async point(target: BetaBrowserClickTarget): Promise<{ x: number; y: number }> {
-    if (target.type === "coordinate") {
+  private async point(target: Target): Promise<{ x: number; y: number }> {
+    if ("x" in target) {
       const { width, height } = await this.viewport();
       const point = { x: target.x / this.scale, y: target.y / this.scale };
       if (point.x < 0 || point.y < 0 || point.x >= width || point.y >= height) throw new ToolError("坐标在页面可见范围之外");
@@ -192,11 +166,11 @@ export class PageDriver {
     return { x: (x1 + x2 + x3 + x4) / 4, y: (y1 + y2 + y3 + y4) / 4 };
   }
 
-  async hover(target: BetaBrowserClickTarget): Promise<void> {
+  async hover(target: Target): Promise<void> {
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await this.point(target)) });
   }
 
-  async click(target: BetaBrowserClickTarget, options: { button?: "left" | "right"; count?: number; modifiers?: string | null } = {}) {
+  async click(target: Target, options: { button?: "left" | "right"; count?: number; modifiers?: string } = {}) {
     const { button = "left", count = 1 } = options;
     const modifiers = bits(parseModifiers(options.modifiers));
     const point = await this.point(target);
@@ -209,12 +183,12 @@ export class PageDriver {
     await this.settle();
   }
 
-  async scroll(input: BetaBrowserScrollInput): Promise<void> {
-    const amount = input.scroll_amount ?? 3;
-    if (amount < 1 || amount > 10) throw new ToolError("scroll_amount 要在 1 到 10 之间");
+  async scroll(direction: "up" | "down" | "left" | "right", amount: number, target?: Target): Promise<void> {
     const delta = amount * 100;
-    const [deltaX, deltaY] = { up: [0, -delta], down: [0, delta], left: [-delta, 0], right: [delta, 0] }[input.scroll_direction] as [number, number];
-    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...(await this.point(input.target)), deltaX, deltaY });
+    const { width, height } = await this.viewport();
+    const at = target ? await this.point(target) : { x: width / 2, y: height / 2 };
+    const [deltaX, deltaY] = { up: [0, -delta], down: [0, delta], left: [-delta, 0], right: [delta, 0] }[direction] as [number, number];
+    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at, deltaX, deltaY });
     await sleep(300);
   }
 
@@ -224,7 +198,6 @@ export class PageDriver {
   }
 
   async keys(text: string, repeat: number): Promise<void> {
-    if (repeat < 1 || repeat > 100) throw new ToolError("repeat 要在 1 到 100 之间");
     const chords = parseKeys(text);
     for (let i = 0; i < repeat; i++) {
       for (const chord of chords) await this.press(chord);
@@ -238,10 +211,10 @@ export class PageDriver {
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event, text: undefined });
   }
 
-  async readPage(input: BetaBrowserReadPageInput): Promise<string> {
+  async readPage(input: { interactive_only: boolean; depth: number; ref?: string }): Promise<string> {
     const { nodes } = await this.send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
     const root = input.ref ? this.nodeId(input.ref) : undefined;
-    const text = renderAxTree(nodes, this.refs, { interactiveOnly: input.filter === "interactive", depth: input.depth ?? 15, rootNode: root });
+    const text = renderAxTree(nodes, this.refs, { interactiveOnly: input.interactive_only, depth: input.depth, rootNode: root });
     return clip(text);
   }
 
@@ -361,59 +334,106 @@ export function toKeyEvent(chord: Chord, mac: boolean) {
   return { event, commands: mac && command ? [command] : undefined };
 }
 
-/** 把 Claude 的浏览器工具接到内嵌网页上。没有实现的成员 SDK 会自动标成不可用。 */
-export class BrowserToolset extends BetaAbstractBrowserToolset20260801 {
-  constructor(
-    private readonly page: PageDriver,
-    options: Omit<BetaBrowserToolsetOptions, "browserState">,
-  ) {
-    super({ ...options, browserState: () => page.state() });
-  }
+export interface BrowserPolicy {
+  /** 用户允许 agent 操作这个网址所在的主机时返回 true，必要时先问用户 */
+  allow(url: string): Promise<boolean>;
+}
 
-  protected override navigate(_ctx: Ctx, input: BetaBrowserNavigateInput) {
-    return this.page.navigate(input.url);
-  }
-  protected override screenshot() {
-    return this.page.screenshot();
-  }
-  protected override left_click(_ctx: Ctx, input: BetaBrowserLeftClickInput) {
-    return this.page.click(input.target, { modifiers: input.modifiers });
-  }
-  protected override right_click(_ctx: Ctx, input: BetaBrowserRightClickInput) {
-    return this.page.click(input.target, { button: "right", modifiers: input.modifiers });
-  }
-  protected override double_click(_ctx: Ctx, input: BetaBrowserDoubleClickInput) {
-    return this.page.click(input.target, { count: 2, modifiers: input.modifiers });
-  }
-  protected override triple_click(_ctx: Ctx, input: BetaBrowserTripleClickInput) {
-    return this.page.click(input.target, { count: 3, modifiers: input.modifiers });
-  }
-  protected override hover(_ctx: Ctx, input: BetaBrowserHoverInput) {
-    return this.page.hover(input.target);
-  }
-  protected override scroll(_ctx: Ctx, input: BetaBrowserScrollInput) {
-    return this.page.scroll(input);
-  }
-  protected override scroll_to(_ctx: Ctx, input: BetaBrowserScrollToInput) {
-    return this.page.scrollTo(input.target.ref);
-  }
-  protected override type_(_ctx: Ctx, input: BetaBrowserTypeInput) {
-    return this.page.type(input.text);
-  }
-  protected override key(_ctx: Ctx, input: BetaBrowserKeyInput) {
-    return this.page.keys(input.text, input.repeat ?? 1);
-  }
-  protected override form_input(_ctx: Ctx, input: BetaBrowserFormInputInput) {
-    return this.page.setValue(input.target.ref, input.value);
-  }
-  protected override read_page(_ctx: Ctx, input: BetaBrowserReadPageInput) {
-    return this.page.readPage(input);
-  }
-  protected override get_page_text() {
-    return this.page.pageText();
-  }
-  protected override async wait(ctx: Ctx, input: BetaBrowserWaitInput) {
-    if (input.duration < 0 || input.duration > 30) throw new ToolError("最多等 30 秒");
-    await sleep(input.duration * 1000, undefined, { signal: ctx.signal ?? undefined });
-  }
+const DENIED = "用户没有允许访问这个网站，请不要重试";
+
+/** 操作内嵌网页的工具。每一步之前都检查当前页面在不在允许的网站里。 */
+export function browserTools(page: PageDriver, policy: BrowserPolicy): AgentTool[] {
+  const step = <S extends z.ZodObject>(options: {
+    name: string;
+    description: string;
+    input: S;
+    needsVision?: boolean;
+    run(input: z.output<S>): Promise<ToolOutput | string | void>;
+  }) =>
+    defineTool({
+      ...options,
+      run: async (input) => {
+        // 用户可能自己把页面切到了别的网站，所以每一步都看当前页面在哪
+        if (options.name !== "navigate" && page.url() && !(await policy.allow(page.url()))) throw new ToolError(DENIED);
+        const result = await options.run(input);
+        const output = typeof result === "string" ? { text: result } : (result ?? {});
+        return { ...output, text: [output.text || (output.image ? "" : "完成"), page.state()].filter(Boolean).join("\n\n") };
+      },
+    });
+  const ref = z.string().describe("read_page 返回的编号，例如 ref_12");
+  const x = z.number().describe("截图里的横坐标，像素");
+  const y = z.number().describe("截图里的纵坐标，像素");
+  const button = z.enum(["left", "right"]).default("left");
+  const count = z.int().min(1).max(3).default(1).describe("连续点几下，2 是双击");
+  const modifiers = z.string().optional().describe("同时按住的修饰键，例如 shift 或 cmd+shift");
+  const direction = z.enum(["up", "down", "left", "right"]);
+  const amount = z.int().min(1).max(10).default(3);
+
+  return [
+    step({
+      name: "navigate",
+      description: "打开网址，或用 back、forward、reload 后退、前进、刷新。",
+      input: z.object({ url: z.string() }),
+      run: async ({ url }) => {
+        if (!["back", "forward", "reload"].includes(url)) {
+          if (!parseWebUrl(url)) throw new ToolError("只能打开 http 或 https 网址");
+          if (!(await policy.allow(url))) throw new ToolError(DENIED);
+        }
+        return page.navigate(url);
+      },
+    }),
+    step({
+      name: "read_page",
+      description: "读取页面的结构。每个元素后面的 [ref_N] 是它的编号，点击和填写时用。",
+      input: z.object({
+        interactive_only: z.boolean().default(false).describe("只看能操作的元素"),
+        depth: z.int().min(1).max(50).default(15),
+        ref: ref.optional().describe("只读这个元素里面的内容"),
+      }),
+      run: (input) => page.readPage(input),
+    }),
+    step({ name: "get_page_text", description: "读取页面上的全部文字，适合看文章和长内容。", input: z.object({}), run: () => page.pageText() }),
+    step({
+      name: "click",
+      description: "点击一个元素。",
+      input: z.object({ ref, button, count, modifiers }),
+      run: ({ ref, ...options }) => page.click({ ref }, options),
+    }),
+    step({
+      name: "fill_field",
+      description: "设置输入框、下拉菜单、复选框的值。下拉菜单填选项的文字，复选框填 true 或 false。",
+      input: z.object({ ref, value: z.string() }),
+      run: ({ ref, value }) => page.setValue(ref, value),
+    }),
+    step({ name: "type_text", description: "在当前有焦点的地方输入文字。先点击输入框。", input: z.object({ text: z.string() }), run: ({ text }) => page.type(text) }),
+    step({
+      name: "press_key",
+      description: "按键或快捷键，例如 Enter、cmd+a。多个按键用空格隔开。",
+      input: z.object({ keys: z.string(), repeat: z.int().min(1).max(100).default(1) }),
+      run: ({ keys, repeat }) => page.keys(keys, repeat),
+    }),
+    step({
+      name: "scroll",
+      description: "滚动页面。给出 ref 时滚动那个元素所在的区域。",
+      input: z.object({ direction, amount, ref: ref.optional() }),
+      run: ({ direction, amount, ref }) => page.scroll(direction, amount, ref ? { ref } : undefined),
+    }),
+    step({ name: "hover", description: "把鼠标移到一个元素上。", input: z.object({ ref }), run: ({ ref }) => page.hover({ ref }) }),
+    defineTool({ name: "wait", ...WAIT }),
+    step({ name: "screenshot", description: "截取页面当前可见的部分。", input: z.object({}), needsVision: true, run: async () => ({ image: await page.screenshot() }) }),
+    step({
+      name: "click_at",
+      description: "按最近一次截图里的坐标点击。优先用 click。",
+      input: z.object({ x, y, button, count, modifiers }),
+      needsVision: true,
+      run: ({ x, y, ...options }) => page.click({ x, y }, options),
+    }),
+    step({
+      name: "scroll_at",
+      description: "在最近一次截图里的某个坐标上滚动。",
+      input: z.object({ x, y, direction, amount }),
+      needsVision: true,
+      run: ({ x, y, direction, amount }) => page.scroll(direction, amount, { x, y }),
+    }),
+  ];
 }

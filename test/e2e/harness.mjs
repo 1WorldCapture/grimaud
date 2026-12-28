@@ -1,6 +1,6 @@
 import electronPath from "electron";
 import { execFileSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,15 +8,17 @@ import { _electron, chromium } from "playwright-core";
 
 const root = join(import.meta.dirname, "../..");
 
-export async function launch(claudeUrl, dataDir) {
+export async function launch(dataDir) {
   const data = dataDir ?? (await mkdtemp(join(tmpdir(), "grimaud-e2e-")));
   const app = await _electron.launch({
     timeout: 30_000,
     executablePath: electronPath,
-    args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), root],
-    env: { ...process.env, GRIMAUD_DATA_DIR: data, ANTHROPIC_BASE_URL: claudeUrl, ANTHROPIC_API_KEY: "test-key" },
+    args: [...(process.platform === "linux" ? ["--no-sandbox", "--password-store=basic"] : []), root],
+    env: { ...process.env, GRIMAUD_DATA_DIR: data },
   });
   app.process().stderr.on("data", (chunk) => process.env.VERBOSE && process.stderr.write(chunk));
+  // 测试机没有钥匙串服务，允许用简单加密，好走完真实的保存流程
+  if (process.platform === "linux") await app.evaluate(({ safeStorage }) => safeStorage.setUsePlainTextEncryption(true));
   const ui = await app.firstWindow();
   ui.setDefaultTimeout(15_000);
   ui.on("pageerror", (error) => console.error("界面报错：", error));
@@ -36,10 +38,13 @@ async function freePort() {
  * 用系统的 open 启动打包好的 Grimaud.app。这样 macOS 把辅助功能和屏幕录制权限算在 Grimaud 名下，
  * 而不是启动测试的终端。只能操作界面，不能在主进程里执行代码。
  */
-export async function launchBundle(claudeUrl) {
+export async function launchBundle(modelUrl) {
   const data = await mkdtemp(join(tmpdir(), "grimaud-e2e-"));
   const port = await freePort();
-  const env = { GRIMAUD_DATA_DIR: data, ANTHROPIC_BASE_URL: claudeUrl, ANTHROPIC_API_KEY: "test-key" };
+  // 直接写好模型设置，密钥走环境变量，不碰用户的钥匙串
+  const model = { baseUrl: `${modelUrl}/v1`, api: "openai-completions", model: { id: "see-all", name: "全能" }, vision: true, maxTokensField: "max_tokens" };
+  await writeFile(join(data, "model.json"), JSON.stringify(model));
+  const env = { GRIMAUD_DATA_DIR: data, GRIMAUD_API_KEY: "test-key" };
   const bundle = process.env.GRIMAUD_APP ?? join(root, `dist/mac${process.arch === "arm64" ? "-arm64" : ""}/Grimaud.app`);
   execFileSync("/usr/bin/open", [
     "-n",

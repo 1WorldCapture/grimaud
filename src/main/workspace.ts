@@ -1,12 +1,11 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { ToolError } from "@anthropic-ai/sdk/helpers/beta/toolsets";
 import type { BrowserWindow } from "electron";
 import type { AppConfig, DesktopAppConfig, MainEvent, WebAppConfig } from "../shared/types";
 import { isHostAllowed, parseWebUrl } from "../shared/url-policy";
 import { Agent, type AgentTools } from "./agent";
 import { Asks } from "./asks";
-import { BrowserToolset, PageDriver } from "./browser-toolset";
-import { Desktop, WindowSession, windowTools, WindowToolset } from "./desktop";
+import { browserTools, PageDriver } from "./browser-toolset";
+import { Desktop, WindowSession, windowTools } from "./desktop";
+import { Models } from "./models";
 import type { Store } from "./store";
 import { WebViews } from "./web-views";
 
@@ -15,6 +14,7 @@ export class Workspace {
   readonly asks: Asks;
   readonly desktop = new Desktop();
   readonly web: WebViews;
+  readonly models: Models;
   private readonly agents = new Map<string, Agent>();
   private readonly windows = new Map<string, WindowSession>();
   /** 用户这次启动后允许操作的桌面应用 */
@@ -27,6 +27,7 @@ export class Workspace {
   ) {
     this.asks = new Asks(emit);
     this.web = new WebViews(window, emit);
+    this.models = new Models(store);
   }
 
   agent(id: string): Agent {
@@ -36,8 +37,8 @@ export class Workspace {
       agent = new Agent(
         app,
         this.store.appDir(id),
-        () => this.client(),
-        (signal) => (app.kind === "web" ? this.browserTools(app, signal) : this.desktopTools(app, signal)),
+        this.models,
+        (signal) => (app.kind === "web" ? this.openPage(app, signal) : this.openWindow(app, signal)),
         (state) => this.emit({ type: "agent", appId: id, state }),
       );
       this.agents.set(id, agent);
@@ -59,18 +60,7 @@ export class Workspace {
     return session;
   }
 
-  private client(): Anthropic {
-    const apiKey = this.store.apiKey();
-    if (apiKey) return new Anthropic({ apiKey });
-    try {
-      // 没填密钥时用 ANTHROPIC_API_KEY 或 ant auth login 的登录
-      return new Anthropic();
-    } catch {
-      throw new Error("还没有设置 Claude API 密钥，请点左下角的设置");
-    }
-  }
-
-  private async browserTools(app: WebAppConfig, signal: AbortSignal): Promise<AgentTools> {
+  private async openPage(app: WebAppConfig, signal: AbortSignal): Promise<AgentTools> {
     const allowed = (host: string) => {
       const current = this.store.get(app.id) as WebAppConfig;
       return isHostAllowed(host, current.url, current.allowedHosts);
@@ -91,18 +81,10 @@ export class Workspace {
 
     const page = new PageDriver(this.web.contents(app), allowed);
     await page.attach();
-    const toolset = new BrowserToolset(page, {
-      urlPolicy: async (_context, url) => {
-        if (!parseWebUrl(url)) throw new ToolError("只能打开 http 或 https 网址");
-        if (!(await ensureHost(url))) throw new ToolError("用户没有允许访问这个网站，请不要重试");
-      },
-      // 用户可能自己把页面切到了别的网站，所以每一步都看当前页面在哪
-      confirm: (context) => context.member === "navigate" || context.member === "wait" || !page.url() || ensureHost(page.url()),
-    });
-    return { tools: [toolset], release: () => page.detach() };
+    return { tools: browserTools(page, { allow: ensureHost }), release: () => page.detach() };
   }
 
-  private async desktopTools(app: DesktopAppConfig, signal: AbortSignal): Promise<AgentTools> {
+  private async openWindow(app: DesktopAppConfig, signal: AbortSignal): Promise<AgentTools> {
     const permissions = await this.desktop.permissions(false);
     if (!permissions.accessibility || !permissions.screenRecording) throw new Error("请先在右侧面板完成系统授权");
     const window = this.windowSession(app);
@@ -119,10 +101,7 @@ export class Workspace {
       if (granted) this.approvedDesktop.add(app.id);
       return granted;
     };
-    const toolset = new WindowToolset(window, {
-      confirm: (context) => context.member === "screenshot" || context.member === "wait" || approve(),
-    });
-    return { tools: [toolset, ...windowTools(window, approve)], release: () => {} };
+    return { tools: windowTools(window, approve, this.models.settings()?.vision ?? false), release: () => {} };
   }
 
   remove(app: AppConfig): void {

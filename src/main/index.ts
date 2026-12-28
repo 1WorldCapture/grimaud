@@ -1,13 +1,18 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain, net, shell } from "electron";
 import { join } from "node:path";
 import type { Bounds, DesktopAppConfig, GrimaudApi, MainEvent, NewApp, WebAppConfig } from "../shared/types";
 import { parseWebUrl } from "../shared/url-policy";
+import { PermissionGuide } from "./permission-guide";
 import { Store } from "./store";
 import { setUpSharedSession } from "./web-views";
 import { Workspace } from "./workspace";
 
 // 测试时换一个数据目录，不碰用户自己的登录和记忆
 if (process.env["GRIMAUD_DATA_DIR"]) app.setPath("userData", process.env["GRIMAUD_DATA_DIR"]);
+
+// Node 自带的 fetch 不走系统代理，换成 Chromium 的网络层，模型请求才能和浏览器一样连得上
+globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+  net.fetch(input instanceof URL ? input.href : (input as string), init as Parameters<typeof net.fetch>[1])) as typeof fetch;
 
 // 窗口被挡住时网页也要继续渲染，agent 才能在后台干活
 app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
@@ -51,7 +56,10 @@ type Handlers = {
 };
 
 function registerIpc(window: BrowserWindow, workspace: Workspace, emit: (event: MainEvent) => void): void {
-  const { store, web, desktop, asks } = workspace;
+  const { store, web, desktop, asks, models } = workspace;
+  const guide = new PermissionGuide(desktop, app.getPath("userData"));
+  // 悬浮窗不能单独留着，否则关掉主窗口后应用不退出
+  window.on("closed", () => guide.close());
   const webApp = (id: string): WebAppConfig => {
     const found = store.get(id);
     if (found.kind !== "web") throw new Error("这不是网页应用");
@@ -95,7 +103,7 @@ function registerIpc(window: BrowserWindow, workspace: Workspace, emit: (event: 
     },
 
     desktopPermissions: (request) => desktop.permissions(request),
-    openScreenRecordingSettings: () => desktop.openScreenRecordingSettings(),
+    guidePermissions: () => guide.start(),
     installedApps: () => desktop.installedApps(),
     openDesktopApp: (id) => workspace.windowSession(desktopApp(id)).refresh({ launch: true }),
     focusDesktopApp: (id) => {
@@ -112,8 +120,9 @@ function registerIpc(window: BrowserWindow, workspace: Workspace, emit: (event: 
     newConversation: (id) => workspace.agent(id).reset(),
     answerAsk: (askId, allow) => asks.answer(askId, allow),
 
-    hasApiKey: () => Boolean(store.apiKey() ?? process.env["ANTHROPIC_API_KEY"]),
-    setApiKey: (key) => store.setApiKey(key),
+    modelSettings: () => models.settings(),
+    listModels: (input) => models.list(input),
+    saveModel: (input) => models.save(input),
   };
 
   for (const [name, handler] of Object.entries(handlers)) {

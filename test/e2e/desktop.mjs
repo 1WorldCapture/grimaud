@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastText, computer, say, startFakeClaude, tool } from "./fake-claude.mjs";
+import { lastText, say, startFakeModel, tool } from "./fake-model.mjs";
 import { idle, launchBundle, send, until } from "./harness.mjs";
 
 const sh = (file, ...args) => execFileSync(file, args, { encoding: "utf8" }).trim();
@@ -36,8 +36,8 @@ export async function run(shots) {
   await writeFile(file, "first line\n");
   sh("open", "-g", "-a", "TextEdit", file);
 
-  const claude = await startFakeClaude();
-  const { ui, close } = await launchBundle(claude.url);
+  const model = await startFakeModel();
+  const { ui, close } = await launchBundle(model.url);
   try {
     const permissions = await ui.evaluate(() => window.grimaud.desktopPermissions(false));
     console.log("系统授权：", permissions);
@@ -85,7 +85,7 @@ export async function run(shots) {
     sh("open", "-a", "Finder");
     await until(() => front() === "com.apple.finder", `Finder 在最前，现在是 ${front()}`);
 
-    claude.play([
+    model.play([
       [tool("read_window")],
       (body) => [tool("set_element_value", { element_token: token(body, /AXTextArea|text ?area/i), value: "written in background" })],
       [tool("read_window")],
@@ -95,7 +95,7 @@ export async function run(shots) {
       },
       (body) => {
         console.log("保存菜单：", lastText(body));
-        return [computer("screenshot"), computer("left_click", { coordinate: [200, 120] }), computer("type", { text: "typed " }), computer("screenshot")];
+        return [tool("screenshot"), tool("click_at", { x: 200, y: 120 }), tool("type_text", { text: "typed " }), tool("screenshot")];
       },
       (body) => {
         console.log("按坐标点击和输入：", lastText(body));
@@ -120,7 +120,7 @@ export async function run(shots) {
       sh("screencapture", "-x", `${shots}/desktop-screen.png`);
     }
     console.log("操作期间在最前面的应用：", [...fronts]);
-    claude.check();
+    model.check();
     assert.equal(await ui.locator(".message.agent").last().innerText(), "写好了", await ui.locator(".messages").innerText());
     assert.deepEqual([...fronts], ["com.apple.finder"], "没有抢走焦点");
 
@@ -133,6 +133,6 @@ export async function run(shots) {
     console.log("✓ 后台用菜单存盘成功");
   } finally {
     await close();
-    claude.close();
+    model.close();
   }
 }

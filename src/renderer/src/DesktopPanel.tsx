@@ -62,18 +62,21 @@ export function DesktopPanel({ app, window: shown, pointer }: { app: DesktopAppC
 }
 
 function Permissions({ value, onChange }: { value: DesktopPermissions; onChange: (value: DesktopPermissions) => void }) {
+  // 用户在系统设置里打开后，这里自动跟上
+  useEffect(() => {
+    const timer = setInterval(() => void api.desktopPermissions(false).then(onChange), 1500);
+    return () => clearInterval(timer);
+  }, [onChange]);
   return (
     <div className="notice">
       <h3>需要两项系统授权</h3>
       <p>{value.accessibility ? "已授权" : "未授权"}：辅助功能，用来点击和输入</p>
       <p>{value.screenRecording ? "已授权" : "未授权"}：屏幕录制，用来显示窗口画面</p>
-      <p>授权屏幕录制后，macOS 可能要求重新打开 Grimaud。</p>
+      <p>会打开系统设置，旁边有个悬浮窗，把里面的 Grimaud 图标拖进列表就行。</p>
       <div className="row">
-        <button className="primary" onClick={() => void api.desktopPermissions(true).then(onChange)}>
-          请求授权
+        <button className="primary" onClick={() => void api.guidePermissions()}>
+          去授权
         </button>
-        <button onClick={() => void api.openScreenRecordingSettings()}>打开屏幕录制设置</button>
-        <button onClick={() => void api.desktopPermissions(false).then(onChange)}>重新检查</button>
       </div>
     </div>
   );

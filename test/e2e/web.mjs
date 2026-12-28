@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { browser, lastText, say, startFakeClaude, tool } from "./fake-claude.mjs";
+import { lastText, say, startFakeModel, tool } from "./fake-model.mjs";
 import { idle, inPage, launch, send, until } from "./harness.mjs";
 
 const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body>${body}</body>`;
@@ -40,14 +40,30 @@ async function addWeb(ui, url, name) {
 const ref = (body, pattern) => {
   const line = lastText(body).split("\n").find((text) => pattern.test(text));
   assert.ok(line, `页面结构里没有 ${pattern}：\n${lastText(body)}`);
-  return { type: "ref", ref: /\[(ref_\d+)\]/.exec(line)[1] };
+  return /\[(ref_\d+)\]/.exec(line)[1];
 };
 
 export async function run(shots) {
-  const claude = await startFakeClaude();
+  const model = await startFakeModel();
   const site = await startSite();
-  let { app, ui, data } = await launch(claude.url);
+  let { app, ui, data } = await launch();
   try {
+    // 设置模型：密钥不对时说清楚，填对后拉到列表，选一个并保存
+    await ui.getByRole("button", { name: "设置" }).click();
+    await ui.getByLabel("Base URL").fill(model.url);
+    await ui.getByLabel("API key").fill("wrong");
+    await ui.getByRole("button", { name: "连接并拉取模型" }).click();
+    await ui.getByRole("alert").filter({ hasText: "API key 不对" }).waitFor();
+    await ui.getByLabel("API key").fill("test-key");
+    await ui.getByRole("button", { name: "连接并拉取模型" }).click();
+    await ui.getByLabel(/默认模型/).selectOption("see-all");
+    assert.ok(await ui.getByLabel(/能看图/).isChecked(), "自动认出能看图");
+    if (shots) await ui.screenshot({ path: `${shots}/settings.png` });
+    await ui.getByRole("button", { name: "试用并保存" }).click();
+    await ui.locator("dialog").waitFor({ state: "detached" });
+    assert.equal((await ui.evaluate(() => window.grimaud.modelSettings())).modelId, "see-all");
+    console.log("✓ 填 base URL 和密钥，拉取模型并选默认模型");
+
     await ui.getByRole("main").getByRole("button", { name: "添加应用" }).click();
     await ui.getByLabel("网址", { exact: true }).fill(`${site.base}/mail`);
     await ui.getByLabel("名称（可不填）").fill("邮箱");
@@ -62,52 +78,55 @@ export async function run(shots) {
     console.log("✓ 所有应用共用登录");
 
     // agent 操作日历，用户同时切到邮箱
-    claude.play([
-      [tool("memory", { command: "view", path: "/memories" }), browser("read_page", {})],
-      (body) => [browser("left_click", { target: ref(body, /button "点我"/) }), browser("screenshot")],
+    model.play([
+      [tool("memory_list"), tool("read_page", {})],
+      (body) => [tool("click", { ref: ref(body, /button "点我"/) }), tool("screenshot")],
       (body) => {
         assert.match(lastText(body), /点到了/, "点击生效，状态里有新标题");
-        assert.ok(JSON.stringify(body.messages.at(-1)).includes('"type":"image"'), "有截图");
-        return [browser("read_page", { filter: "interactive" })];
+        assert.ok(JSON.stringify(body.messages.at(-1)).includes("data:image/jpeg;base64,"), "有截图");
+        return [tool("read_page", { interactive_only: true })];
       },
       (body) => [
-        browser("form_input", { target: ref(body, /combobox|PopUpButton/), value: "私人" }),
-        browser("left_click", { target: ref(body, /textbox/) }),
-        browser("type", { text: "旧内容" }),
-        browser("key", { text: "ctrl+a" }),
-        browser("type", { text: "你好世界" }),
-        browser("key", { text: "Return" }),
+        tool("fill_field", { ref: ref(body, /combobox|PopUpButton/), value: "私人" }),
+        tool("click", { ref: ref(body, /textbox/) }),
+        tool("type_text", { text: "旧内容" }),
+        tool("press_key", { keys: "ctrl+a" }),
+        tool("type_text", { text: "你好世界" }),
+        tool("press_key", { keys: "Return" }),
       ],
       (body) => {
         assert.match(lastText(body), /\/done\?q=/, "回车提交了表单");
-        return [browser("get_page_text")];
+        return [tool("get_page_text")];
       },
       (body) => {
         assert.match(lastText(body), /收到 你好世界/, "全选后替换了旧内容");
-        return [tool("memory", { command: "create", path: "/memories/skills/submit.md", file_text: "先填内容再回车" })];
+        return [tool("memory_write", { path: "skills/submit.md", content: "先填内容再回车" })];
       },
       [say("提交好了")],
     ]);
     await send(ui, "帮我提交");
     await ui.locator(".dock-app", { hasText: "邮箱" }).click();
-    await until(() => claude.requests.length >= 7, "agent 在后台做完", 60_000);
+    await until(() => model.requests.length >= 7, "agent 在后台做完", 60_000);
     await ui.locator(".dock-app", { hasText: "日历" }).click();
     await ui.locator(".message.agent", { hasText: "提交好了" }).waitFor();
     await idle(ui);
     if (shots) await ui.screenshot({ path: `${shots}/web.png` });
+    model.check();
+    const offered = model.requests[0].tools.map((item) => item.function.name);
+    assert.ok(!offered.some((name) => ["bash", "read", "write", "edit"].includes(name)), "Pi 自带的命令行和文件工具没有开");
     console.log("✓ agent 在没被选中的网页里完成读取、点击、填写、按键和截图");
 
     // 越界：点链接被拦下，直接打开要先问用户
-    claude.play([
-      [browser("navigate", { url: `${site.base}/calendar` }), browser("read_page")],
-      (body) => [browser("left_click", { target: ref(body, /link "别的网站"/) })],
+    model.play([
+      [tool("navigate", { url: `${site.base}/calendar` }), tool("read_page")],
+      (body) => [tool("click", { ref: ref(body, /link "别的网站"/) })],
       (body) => {
-        assert.match(lastText(body), /refused|blocked|not allowed/i, "告诉 agent 跳转被拦");
-        return [browser("navigate", { url: `http://localhost:${site.port}/other` })];
+        assert.match(lastText(body), /已拦下/, "告诉 agent 跳转被拦");
+        return [tool("navigate", { url: `http://localhost:${site.port}/other` })];
       },
       (body) => {
         assert.match(lastText(body), /用户没有允许/);
-        return [browser("navigate", { url: "javascript:document.title='坏'" })];
+        return [tool("navigate", { url: "javascript:document.title='坏'" })];
       },
       (body) => {
         assert.match(lastText(body), /只能打开/);
@@ -117,23 +136,25 @@ export async function run(shots) {
     await send(ui, "去别的网站看看");
     await ui.getByRole("button", { name: "不允许" }).click();
     await ui.locator(".message.agent", { hasText: "不去那个网站" }).waitFor();
+    model.check();
     assert.ok(!site.seen.includes("/other"), "没有访问别的网站");
     await idle(ui);
     console.log("✓ 去别的网站要先问用户，点链接也绕不过去");
 
     // 重开之后对话、记忆和登录都还在
     await app.close();
-    ({ app, ui } = await launch(claude.url, data));
+    ({ app, ui } = await launch(data));
     await ui.locator(".dock-app", { hasText: "日历" }).click();
     await ui.locator(".message.agent", { hasText: "提交好了" }).waitFor();
     await until(() => inPage(app, "/calendar", "document.body.innerText.includes('你好 demo')"), "重开后还是登录状态");
-    claude.play([[tool("memory", { command: "view", path: "/memories/skills/submit.md" })], (body) => {
+    model.play([[tool("memory_read", { path: "skills/submit.md" })], (body) => {
       assert.match(lastText(body), /先填内容再回车/);
-      assert.equal(body.messages[0].content, "帮我提交", "带上了之前的对话");
+      assert.ok(JSON.stringify(body.messages).includes("帮我提交"), "带上了之前的对话");
       return [say("我还记得")];
     }]);
     await send(ui, "你还记得吗");
     await ui.locator(".message.agent", { hasText: "我还记得" }).waitFor();
+    model.check();
     console.log("✓ 重开后对话、技能和登录都还在");
 
     // 在桌面软件和网页之间来回切，始终只有一个对话和一个面板
@@ -146,7 +167,7 @@ export async function run(shots) {
     console.log("✓ 网页和桌面软件之间切换正常");
   } finally {
     await app.close();
-    claude.close();
+    model.close();
     site.close();
   }
 }

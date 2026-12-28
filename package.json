@@ -7,7 +7,8 @@
   "description": "把现有应用放进同一个工作台，每个应用配一个常驻 agent",
   "main": "./out/main/index.js",
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "@trycua/cua-driver": "^0.87.0",
     "zod": "^4.6.7"
   },

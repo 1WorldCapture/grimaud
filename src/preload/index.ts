@@ -4,9 +4,9 @@ import type { GrimaudApi, MainEvent } from "../shared/types";
 const METHODS = [
   "listApps", "addApp", "removeApp", "selectApp", "setPanelBounds",
   "webCommand", "webNavigate",
-  "desktopPermissions", "openScreenRecordingSettings", "installedApps", "openDesktopApp", "focusDesktopApp",
+  "desktopPermissions", "guidePermissions", "installedApps", "openDesktopApp", "focusDesktopApp",
   "agentState", "send", "stop", "newConversation", "answerAsk",
-  "hasApiKey", "setApiKey",
+  "modelSettings", "listModels", "saveModel",
 ] as const satisfies readonly Exclude<keyof GrimaudApi, "onEvent">[];
 
 const calls = Object.fromEntries(METHODS.map((name) => [name, (...args: unknown[]) => ipcRenderer.invoke(name, ...args)]));

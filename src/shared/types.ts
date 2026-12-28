@@ -62,6 +62,55 @@ export type TranscriptItem =
   | { kind: "action"; text: string }
   | { kind: "error"; text: string };
 
+export type PermissionKind = keyof DesktopPermissions;
+
+export interface GuideState {
+  step: PermissionKind;
+  icon: string;
+}
+
+/** 授权悬浮窗能用的接口 */
+export interface GuideApi {
+  onState(listener: (state: GuideState) => void): void;
+  drag(): void;
+  relaunch(): void;
+  close(): void;
+}
+
+export type ModelApi = "openai-completions" | "anthropic-messages";
+
+export interface ListedModel {
+  id: string;
+  name: string;
+  /** 能不能看图；undefined 表示不知道 */
+  vision?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+export interface ModelConnection {
+  baseUrl: string;
+  api: ModelApi;
+  models: ListedModel[];
+}
+
+/** 所有应用共用的默认模型 */
+export interface ModelSettings {
+  baseUrl: string;
+  modelId: string;
+  name: string;
+  vision: boolean;
+  hasKey: boolean;
+}
+
+export interface ModelSettingsInput {
+  baseUrl: string;
+  api: ModelApi;
+  key?: string;
+  model: ListedModel;
+  vision: boolean;
+}
+
 export interface AgentState {
   running: boolean;
   transcript: TranscriptItem[];
@@ -96,7 +145,8 @@ export interface GrimaudApi {
   webNavigate(id: string, url: string): Promise<void>;
 
   desktopPermissions(request: boolean): Promise<DesktopPermissions>;
-  openScreenRecordingSettings(): Promise<void>;
+  /** 打开系统设置和授权悬浮窗 */
+  guidePermissions(): Promise<void>;
   installedApps(): Promise<InstalledApp[]>;
   openDesktopApp(id: string): Promise<DesktopWindow | null>;
   focusDesktopApp(id: string): Promise<void>;
@@ -107,8 +157,10 @@ export interface GrimaudApi {
   newConversation(id: string): Promise<void>;
   answerAsk(askId: string, allow: boolean): Promise<void>;
 
-  hasApiKey(): Promise<boolean>;
-  setApiKey(key: string): Promise<void>;
+  modelSettings(): Promise<ModelSettings | null>;
+  /** 试着连接并拉取模型列表。不填 key 时沿用已存的 */
+  listModels(input: { baseUrl: string; key?: string }): Promise<ModelConnection>;
+  saveModel(input: ModelSettingsInput): Promise<void>;
 
   onEvent(listener: (event: MainEvent) => void): () => void;
 }

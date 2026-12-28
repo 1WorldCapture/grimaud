@@ -1,21 +1,3 @@
-import {
-  BetaAbstractComputerToolset20260801,
-  type BetaComputerToolsetOptions,
-  type BetaScreenshotResult,
-  type BetaToolsetCallContext,
-  ToolError,
-} from "@anthropic-ai/sdk/helpers/beta/toolsets";
-import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
-import type {
-  BetaComputerDoubleClickInput,
-  BetaComputerKeyInput,
-  BetaComputerLeftClickDragInput,
-  BetaComputerLeftClickInput,
-  BetaComputerRightClickInput,
-  BetaComputerScrollInput,
-  BetaComputerTypeInput,
-  BetaComputerWaitInput,
-} from "@anthropic-ai/sdk/resources/beta";
 import type { CuaDriverLike, ToolResult, WindowInfo } from "@trycua/cua-driver";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,8 +5,9 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { type Chord, parseKeys } from "../shared/keys";
 import type { DesktopAppConfig, DesktopPermissions, DesktopWindow, InstalledApp } from "../shared/types";
+import { type AgentTool, defineTool, ToolError, type ToolOutput, WAIT } from "./tools";
 
-type Ctx = BetaToolsetCallContext;
+const MAX_SCREENSHOT_EDGE = 1568;
 
 // Cua Driver 默认上报匿名使用数据。这几个开关要在加载它之前设好。
 process.env["DO_NOT_TRACK"] = "1";
@@ -53,8 +36,16 @@ export class Desktop {
     return { accessibility: status.accessibility, screenRecording: status.screenRecording };
   }
 
-  async openScreenRecordingSettings(): Promise<void> {
-    (await import("@trycua/cua-driver")).openMacOsScreenRecordingSettings();
+  /** 系统设置窗口的位置，授权悬浮窗要贴着它。 */
+  async systemSettingsBounds(): Promise<{ x: number; y: number; width: number; height: number } | null> {
+    if (process.platform !== "darwin") return null;
+    const driver = await this.load();
+    const [{ apps }, { windows }] = await Promise.all([driver.listApps({} as never), driver.listWindows({} as never)]);
+    const pid = apps.find((item) => item.running && item.bundleId === "com.apple.systempreferences")?.pid;
+    const found = windows.find((window) => pid !== undefined && window.pid === pid && window.bounds.width > 400 && window.bounds.height > 300);
+    if (!found) return null;
+    const { x, y, width, height } = found.bounds;
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
   }
 
   async installedApps(): Promise<InstalledApp[]> {
@@ -142,6 +133,8 @@ export function backgroundArgs(name: string, accepted: Set<string> | undefined):
   throw new ToolError(`Cua Driver 的 ${name} 不能指定后台方式，为免抢走用户的焦点，没有执行`);
 }
 
+type Point = { x: number; y: number };
+
 /** 一个桌面应用当前正在看、正在操作的窗口。画面和操作都跟着它走。 */
 export class WindowSession {
   current: DesktopWindow | null = null;
@@ -190,11 +183,12 @@ export class WindowSession {
     return { pid: window.pid, window_id: Number(window.windowId), session: this.session };
   }
 
-  async read(options: { tree: boolean; query?: string }): Promise<{ text: string; image: string; mediaType: string }> {
+  async read(options: { tree: boolean; query?: string }): Promise<Required<ToolOutput>> {
     const result = await this.desktop.call("get_window_state", {
       ...(await this.target()),
       include_accessibility_tree: options.tree,
       include_screenshot: true,
+      max_image_dimension: MAX_SCREENSHOT_EDGE,
       ...(options.query ? { query: options.query } : {}),
     });
     const image = result.images[0];
@@ -203,13 +197,11 @@ export class WindowSession {
     const width = Number(data["screenshot_width"]);
     const height = Number(data["screenshot_height"]);
     if (width > 0 && height > 0) this.image = { width, height };
-    return { text: result.text, image: image.dataBase64, mediaType: image.mimeType };
+    return { text: result.text, image: { data: image.dataBase64, mimeType: image.mimeType } };
   }
 
   /** agent 的坐标是截图里的像素，和 Cua Driver 用的一样，只检查有没有越界。 */
-  private point(coordinate: readonly number[] | null | undefined): { x: number; y: number } {
-    const [x, y] = coordinate ?? [];
-    if (x === undefined || y === undefined) throw new ToolError("请给出坐标：后台操作没有鼠标位置可用");
+  private point({ x, y }: Point): Point {
     const { width, height } = this.image;
     if (width === 0) throw new ToolError("请先截图或读取窗口，再用坐标操作");
     if (x < 0 || y < 0 || x >= width || y >= height) throw new ToolError(`[${x}, ${y}] 在 ${width}x${height} 的截图之外`);
@@ -232,8 +224,8 @@ export class WindowSession {
     return result.text.replace(/\s+/g, " ").slice(0, 600);
   }
 
-  click(coordinate: readonly number[] | null | undefined, options: { button?: "left" | "right"; count?: number } = {}) {
-    return this.act("click", { ...this.point(coordinate), button: options.button ?? "left", count: options.count ?? 1 });
+  click(point: Point, options: { button?: "left" | "right"; count?: number } = {}) {
+    return this.act("click", { ...this.point(point), button: options.button ?? "left", count: options.count ?? 1 });
   }
 
   clickElement(token: string) {
@@ -244,15 +236,14 @@ export class WindowSession {
     return this.act("set_value", { element_token: token, value });
   }
 
-  drag(from: readonly number[], to: readonly number[]) {
+  drag(from: Point, to: Point) {
     const start = this.point(from);
     const end = this.point(to);
     return this.act("drag", { from_x: start.x, from_y: start.y, to_x: end.x, to_y: end.y });
   }
 
-  scroll(input: BetaComputerScrollInput) {
-    if (input.scroll_amount < 1 || input.scroll_amount > 50) throw new ToolError("scroll_amount 要在 1 到 50 之间");
-    return this.act("scroll", { ...this.point(input.coordinate), direction: input.scroll_direction, amount: input.scroll_amount });
+  scroll(point: Point, direction: string, amount: number) {
+    return this.act("scroll", { ...this.point(point), direction, amount });
   }
 
   type(text: string, token?: string) {
@@ -260,7 +251,6 @@ export class WindowSession {
   }
 
   async keys(text: string, repeat: number): Promise<string> {
-    if (repeat < 1 || repeat > 100) throw new ToolError("repeat 要在 1 到 100 之间");
     let last = "";
     for (let i = 0; i < repeat; i++) {
       for (const chord of parseKeys(text)) last = await this.act("press_key", toDriverKey(chord));
@@ -294,113 +284,111 @@ export function toDriverKey(chord: Chord, mac = process.platform === "darwin"): 
   return { key: alias && (mac || !macOnly) ? alias : lower, modifiers: chord.modifiers };
 }
 
-/** 按坐标操作窗口的一组标准工具。 */
-export class WindowToolset extends BetaAbstractComputerToolset20260801 {
-  constructor(
-    private readonly window: WindowSession,
-    options: BetaComputerToolsetOptions,
-  ) {
-    super(options);
-  }
+/** 操作窗口的工具。按界面元素操作比坐标可靠，后台也最稳，所以放在前面。 */
+export function windowTools(window: WindowSession, approve: () => Promise<boolean>, vision: boolean): AgentTool[] {
+  const gated = <S extends z.ZodObject>(options: {
+    name: string;
+    description: string;
+    input: S;
+    needsVision?: boolean;
+    run(input: z.output<S>): Promise<string>;
+  }) =>
+    defineTool({
+      ...options,
+      run: async (input) => {
+        if (!(await approve())) throw new ToolError("用户没有允许这次操作，请不要重试");
+        return options.run(input);
+      },
+    });
+  const element_token = z.string().describe("snapshot_id:N");
+  const x = z.number().describe("截图里的横坐标，像素");
+  const y = z.number().describe("截图里的纵坐标，像素");
 
-  protected override async screenshot(): Promise<BetaScreenshotResult> {
-    const { image, mediaType } = await this.window.read({ tree: false });
-    return { data: image, mediaType: mediaType as BetaScreenshotResult["mediaType"] };
-  }
-  protected override left_click(_ctx: Ctx, input: BetaComputerLeftClickInput) {
-    refuseModifier(input.text);
-    return this.window.click(input.coordinate);
-  }
-  protected override right_click(_ctx: Ctx, input: BetaComputerRightClickInput) {
-    refuseModifier(input.text);
-    return this.window.click(input.coordinate, { button: "right" });
-  }
-  protected override double_click(_ctx: Ctx, input: BetaComputerDoubleClickInput) {
-    refuseModifier(input.text);
-    return this.window.click(input.coordinate, { count: 2 });
-  }
-  protected override left_click_drag(_ctx: Ctx, input: BetaComputerLeftClickDragInput) {
-    refuseModifier(input.text);
-    return this.window.drag(input.start_coordinate, input.coordinate);
-  }
-  protected override scroll(_ctx: Ctx, input: BetaComputerScrollInput) {
-    refuseModifier(input.text);
-    return this.window.scroll(input);
-  }
-  protected override type_(_ctx: Ctx, input: BetaComputerTypeInput) {
-    return this.window.type(input.text);
-  }
-  protected override key(_ctx: Ctx, input: BetaComputerKeyInput) {
-    return this.window.keys(input.text, input.repeat ?? 1);
-  }
-  protected override async wait(ctx: Ctx, input: BetaComputerWaitInput) {
-    if (input.duration < 0 || input.duration > 30) throw new ToolError("最多等 30 秒");
-    await sleep(input.duration * 1000, undefined, { signal: ctx.signal ?? undefined });
-  }
-}
-
-function refuseModifier(text: string | null | undefined): void {
-  if (text) throw new ToolError("后台点击不支持同时按住修饰键");
-}
-
-/** 按界面元素操作的工具。比坐标可靠，后台也最稳，所以让 agent 优先用。 */
-export function windowTools(window: WindowSession, approve: () => Promise<boolean>) {
-  const gated = async (action: () => Promise<string>) => {
-    if (!(await approve())) throw new ToolError("用户没有允许这次操作，请不要重试");
-    return (await action()) || "完成";
-  };
   return [
-    betaZodTool({
+    defineTool({
       name: "read_window",
       description:
-        "读取当前窗口的界面元素树和截图。树里第 [N] 行的 element_token 是「snapshot_id:N」。每次读取后旧的 token 失效。元素很多时用 query 只看匹配的部分。",
-      inputSchema: z.object({ query: z.string().optional().describe("只返回匹配这段文字的元素") }),
+        "读取当前窗口的界面元素树。树里第 [N] 行的 element_token 是「snapshot_id:N」。每次读取后旧的 token 失效。元素很多时用 query 只看匹配的部分。",
+      input: z.object({ query: z.string().optional().describe("只返回匹配这段文字的元素") }),
       run: async ({ query }) => {
-        const { text, image, mediaType } = await window.read({ tree: true, query });
-        return [
-          { type: "text" as const, text: text || "（没有可读取的界面元素，请看截图）" },
-          { type: "image" as const, source: { type: "base64" as const, media_type: mediaType as "image/png" | "image/jpeg", data: image } },
-        ];
+        const { text, image } = await window.read({ tree: true, query });
+        return { text: text || "（没有可读取的界面元素）", image: vision ? image : undefined };
       },
     }),
-    betaZodTool({
+    gated({
       name: "click_element",
-      description: "在后台点击 read_window 返回的一个元素。优先用它，而不是按坐标点击。",
-      inputSchema: z.object({ element_token: z.string() }),
-      run: ({ element_token }) => gated(() => window.clickElement(element_token)),
+      description: "在后台点击 read_window 返回的一个元素。",
+      input: z.object({ element_token }),
+      run: ({ element_token }) => window.clickElement(element_token),
     }),
-    betaZodTool({
+    gated({
       name: "type_into_element",
       description: "让一个文本框获得焦点并输入文字。",
-      inputSchema: z.object({ element_token: z.string(), text: z.string() }),
-      run: ({ element_token, text }) => gated(() => window.type(text, element_token)),
+      input: z.object({ element_token, text: z.string() }),
+      run: ({ element_token, text }) => window.type(text, element_token),
     }),
-    betaZodTool({
+    gated({
       name: "set_element_value",
       description: "直接设置一个元素的值，适合下拉菜单、滑块，或要整段替换的文本框。",
-      inputSchema: z.object({ element_token: z.string(), value: z.string() }),
-      run: ({ element_token, value }) => gated(() => window.setElement(element_token, value)),
+      input: z.object({ element_token, value: z.string() }),
+      run: ({ element_token, value }) => window.setElement(element_token, value),
     }),
-    betaZodTool({
+    gated({
       name: "invoke_menu",
       description: "在后台执行应用菜单栏里的一项，例如 [\"File\", \"New\"]。菜单文字要和应用当前语言一致。",
-      inputSchema: z.object({ path: z.array(z.string()).min(1).max(16) }),
-      run: ({ path }) => gated(() => window.menu(path)),
+      input: z.object({ path: z.array(z.string()).min(1).max(16) }),
+      run: ({ path }) => window.menu(path),
     }),
-    betaZodTool({
+    gated({ name: "type_text", description: "在窗口里当前有焦点的地方输入文字。", input: z.object({ text: z.string() }), run: ({ text }) => window.type(text) }),
+    gated({
+      name: "press_key",
+      description: "按键或快捷键，例如 Enter、cmd+a。多个按键用空格隔开。",
+      input: z.object({ keys: z.string(), repeat: z.int().min(1).max(100).default(1) }),
+      run: ({ keys, repeat }) => window.keys(keys, repeat),
+    }),
+    defineTool({
       name: "list_windows",
       description: "列出这个应用打开的窗口。",
-      inputSchema: z.object({}),
+      input: z.object({}),
       run: async () => JSON.stringify({ current: window.current?.windowId, windows: await window.windows() }),
     }),
-    betaZodTool({
+    defineTool({
       name: "switch_window",
       description: "换成操作这个应用的另一个窗口。",
-      inputSchema: z.object({ window_id: z.string() }),
+      input: z.object({ window_id: z.string() }),
       run: async ({ window_id }) => {
         await window.switchTo(window_id);
         return "已切换";
       },
+    }),
+    defineTool({ name: "wait", ...WAIT }),
+    defineTool({
+      name: "screenshot",
+      description: "截取当前窗口。",
+      input: z.object({}),
+      needsVision: true,
+      run: async () => ({ image: (await window.read({ tree: false })).image }),
+    }),
+    gated({
+      name: "click_at",
+      description: "按最近一次截图里的坐标点击。优先用 click_element。",
+      input: z.object({ x, y, button: z.enum(["left", "right"]).default("left"), count: z.int().min(1).max(2).default(1).describe("2 是双击") }),
+      needsVision: true,
+      run: ({ x, y, ...options }) => window.click({ x, y }, options),
+    }),
+    gated({
+      name: "scroll_at",
+      description: "在最近一次截图里的某个坐标上滚动。",
+      input: z.object({ x, y, direction: z.enum(["up", "down", "left", "right"]), amount: z.int().min(1).max(50).default(3) }),
+      needsVision: true,
+      run: ({ x, y, direction, amount }) => window.scroll({ x, y }, direction, amount),
+    }),
+    gated({
+      name: "drag",
+      description: "在最近一次截图里从一个坐标拖到另一个坐标。",
+      input: z.object({ from_x: x, from_y: y, to_x: x, to_y: y }),
+      needsVision: true,
+      run: ({ from_x, from_y, to_x, to_y }) => window.drag({ x: from_x, y: from_y }, { x: to_x, y: to_y }),
     }),
   ];
 }
