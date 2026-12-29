@@ -20,7 +20,7 @@ fn effort_name(value: &str) -> &str {
 pub struct Routing {
     models: Rc<Models>,
     apps: Vec<(String, String)>,
-    search: Entity<InputState>,
+    pub(super) search: Entity<InputState>,
     error: Option<String>,
     _change: Subscription,
 }

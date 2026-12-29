@@ -25,6 +25,7 @@ use crate::agent::models::Models;
 use crate::desktop::{Desktop, Permissions};
 use crate::field;
 use crate::guide::PermissionGuide;
+use crate::navigation::on_back;
 use crate::shell::drag_area;
 use model::ModelForm;
 
@@ -134,6 +135,28 @@ impl Settings {
         self.section.label()
     }
 
+    // Only the visible page participates. A filter survives moving focus within that page.
+    pub fn active_filter(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        let content = match self.section {
+            Section::Models => Some(&self.model.read(cx).search),
+            Section::Management => Some(&self.routing.read(cx).search),
+            _ => None,
+        };
+        let sidebar = Some(&self.search);
+        let candidates = if self.search.focus_handle(cx).is_focused(window) { [sidebar, content] } else { [content, sidebar] };
+        candidates.into_iter().flatten().find(|field| !field.read(cx).value().is_empty()).cloned()
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = self.active_filter(window, cx) {
+            filter.update(cx, |input, cx| input.set_value("", window, cx));
+        } else if self.section == Section::Models && self.model.read(cx).editing_provider() {
+            self.model.update(cx, |form, cx| form.return_to_list(window, cx));
+        } else {
+            cx.emit(Done);
+        }
+    }
+
     fn select(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
         self.search.update(cx, |input, cx| input.set_value("", window, cx));
@@ -232,7 +255,7 @@ impl Settings {
         for (group, rows) in [
             (
                 "工作台",
-                &[("打开设置", "⌘ ,"), ("返回应用（设置中）", "Esc"), ("回到首页", "⌘ N"), ("显示或收起对话栏", "⌘ \\")]
+                &[("打开设置", "⌘ ,"), ("逐层返回（设置中）", "Esc"), ("回到首页", "⌘ N"), ("显示或收起对话栏", "⌘ \\")]
                     as &[(&str, &str)],
             ),
             (
@@ -326,12 +349,7 @@ impl Render for Settings {
             .size_full()
             .track_focus(&self.focus)
             .bg(theme.sidebar)
-            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    cx.emit(Done);
-                }
-            }))
+            .on_key_down(on_back(cx, Self::back))
             .child(self.sidebar(window, cx))
             .child(
                 v_flex()

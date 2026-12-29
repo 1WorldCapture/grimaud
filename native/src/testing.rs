@@ -346,6 +346,8 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
             let settings = page.model.read(cx);
             json!({
                 "section": page.section(),
+                "filtered": page.active_filter(window, cx).is_some(),
+                "providerForm": settings.editing_provider(),
                 "busy": settings.is_busy(),
                 "error": settings.error(),
                 "vision": settings.vision(),

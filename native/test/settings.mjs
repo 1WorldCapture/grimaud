@@ -7,7 +7,8 @@ import { startFakeModel } from "./responses.mjs";
 
 const data = await mkdtemp(join(tmpdir(), "grimaud-settings-"));
 const site = await startSite();
-const model = await startFakeModel();
+const modelCount = 10;
+const model = await startFakeModel(Array.from({ length: modelCount - 2 }, (_, i) => ({ id: "sample-" + i })));
 const app = await openApp(resolve(process.argv[2]), { data, background: true });
 const send = app.send;
 const status = () => send("status");
@@ -35,7 +36,7 @@ try {
   await send("type work");
   await send("key cmd-,");
   await send("connect " + model.url + " test-key");
-  await until(async () => (await page()).models === 2, "拉取模型");
+  await until(async () => (await page()).models === modelCount, "拉取模型");
   await send("choose see-all");
   await search("shortcut");
   assert.equal((await page()).section, "键盘快捷键");
@@ -48,7 +49,7 @@ try {
   await search("API");
   assert.equal((await page()).section, "模型服务商");
   assert.equal((await page()).vision, true);
-  assert.equal((await page()).models, 2);
+  assert.equal((await page()).models, modelCount);
   console.log("✓ 搜索并切换分类，保留模型选择，隔离工作台快捷键");
 
   await send("type x");
@@ -66,6 +67,66 @@ try {
   await send("type 2");
   assert.equal((await status()).composer, "work2");
   console.log("✓ 最小窗口下切换页面，Esc 返回原应用，网页和对话均保留");
+
+  await send("resize 1200 840");
+  await until(async () => (await status()).size.join() === "1200,840", "设置窗口");
+  await send("key cmd-,");
+  await send("connect " + model.url + " test-key");
+  await until(async () => (await page()).models === modelCount, "拉取模型");
+  await send("choose see-all");
+  await send("save");
+  await until(async () => !(await page()), "保存初始连接");
+  await send("key cmd-,");
+  assert.equal((await page()).providerForm, false);
+  await send("click 1002 242");
+  assert.equal((await page()).providerForm, true);
+  await send("click 650 477");
+  await send("type sample");
+  assert.equal((await page()).filtered, true, "已过滤试用模型");
+  await send("key escape");
+  assert.equal((await page()).filtered, false);
+  assert.equal((await page()).providerForm, true);
+  await send("type sample");
+  assert.equal((await page()).filtered, true, "清空搜索后焦点留在模型搜索框");
+  await send("click 85 105");
+  await send("type API");
+  await send("key escape");
+  assert.equal((await page()).filtered, true, "只清除侧栏搜索，保留模型过滤");
+  await send("key escape");
+  assert.equal((await page()).filtered, false);
+  assert.equal((await page()).models, modelCount);
+  assert.equal((await page()).vision, true, "保留试用模型和看图选择");
+  await send("key escape");
+  assert.equal((await page()).providerForm, false, "回到服务商列表");
+  await send("key escape");
+  assert.equal(await page(), null);
+  assert.equal((await status()).composer, "work2");
+  console.log("✓ Esc 依次清除侧栏搜索、模型过滤，返回服务商列表，再回工作台");
+
+  await send("key cmd-,");
+  await send("click 90 212");
+  assert.equal((await page()).section, "模型管理");
+  await send("click 560 150");
+  await send("type nothing");
+  assert.equal((await page()).filtered, true);
+  await send("key escape");
+  assert.equal((await page()).filtered, false);
+  assert.equal((await page()).section, "模型管理");
+  await send("key escape");
+  assert.equal(await page(), null);
+  console.log("✓ 模型管理先清除筛选，保留当前分类");
+
+  await send("key cmd-,");
+  await send("click 1020 167");
+  assert.equal((await page()).providerForm, true);
+  await send("click 510 159");
+  await send("key escape");
+  assert.equal((await page()).providerForm, true, "下拉菜单先消耗 Esc");
+  await send("key escape");
+  assert.equal((await page()).providerForm, false);
+  await send("key escape");
+  assert.equal(await page(), null);
+  console.log("✓ Esc 先收起下拉菜单，再退出添加表单和设置");
 } finally {
   await app.quit();
   model.close();

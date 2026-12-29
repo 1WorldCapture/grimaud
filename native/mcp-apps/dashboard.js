@@ -72,6 +72,19 @@ function filter(value) {
 function reset() { search.value = ""; filter("all"); }
 for (const button of filters) button.onclick = () => filter(button.dataset.kind);
 search.oninput = render;
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (!search.value && kind === "all") return;
+  event.preventDefault();
+  if (event.repeat) return;
+  if (search.value) {
+    search.value = "";
+    render();
+  } else {
+    filter("all");
+  }
+});
 $("#reset").onclick = reset;
 refresh.onclick = async () => {
   refresh.disabled = true;

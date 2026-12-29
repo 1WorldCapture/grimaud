@@ -27,7 +27,7 @@ pub struct ModelForm {
     name: Entity<InputState>,
     base_url: Entity<InputState>,
     key: Entity<InputState>,
-    search: Entity<InputState>,
+    pub(super) search: Entity<InputState>,
     manual: Entity<InputState>,
     connection: Option<Connection>,
     chosen: Option<String>,
@@ -128,6 +128,10 @@ impl ModelForm {
         }
         self.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn return_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(None, false, window, cx);
     }
 
     fn provider(&self, cx: &App) -> Option<Provider> {
@@ -307,6 +311,7 @@ impl ModelForm {
         let providers = self.models.snapshot().providers;
         let theme = cx.theme().clone();
         v_flex()
+            .track_focus(&self.focus)
             .gap_3()
             .child(note("可以添加多个账号，密钥分别保存在 Mac 钥匙串中。", cx))
             .child(
@@ -405,15 +410,13 @@ impl Render for ModelForm {
                         },
                         cx,
                     ))
-                    .when(!self.models.snapshot().providers.is_empty(), |s| {
-                        s.child(
-                            Button::new("accounts")
-                                .ghost()
-                                .label("返回列表")
-                                .disabled(saving)
-                                .on_click(cx.listener(|this, _, window, cx| this.edit(None, false, window, cx))),
-                        )
-                    }),
+                    .child(
+                        Button::new("accounts")
+                            .ghost()
+                            .label("返回列表")
+                            .disabled(saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.return_to_list(window, cx))),
+                    ),
             )
             .child(
                 row("服务商")

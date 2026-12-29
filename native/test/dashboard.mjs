@@ -42,7 +42,14 @@ try {
   await click('[data-kind="desktop"]');
   await until(async () => (await names()).length === 1, "筛选 Mac 软件");
   assert.deepEqual(await names(), ["文本编辑"]);
-  await click('[data-kind="all"]');
+  await click("#search");
+  await app.send("type 127");
+  await until(async () => (await names()).length === 0, "在类型筛选内搜索");
+  await app.send("key escape");
+  await until(async () => (await names()).join() === "文本编辑", "先清空搜索");
+  await app.send("key escape");
+  await until(async () => (await names()).length === 2, "再还原全部类型");
+  console.log("✓ 首页 Esc 依次清除搜索和应用类型筛选");
   await click("#search");
   await app.send("type 127");
   await until(async () => (await names()).join() === name, "按域名搜索");

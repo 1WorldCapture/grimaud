@@ -46,7 +46,7 @@ export async function stream(response, blocks, id) {
   response.end();
 }
 
-export async function startFakeModel() {
+export async function startFakeModel(extraModels = []) {
   const requests = [];
   let script = [];
   let failure;
@@ -58,7 +58,7 @@ export async function startFakeModel() {
     }
     if (request.method === "GET" && request.url === "/v1/models") {
       const data = [{ id: "text-only", architecture: { input_modalities: ["text"] } },
-        { id: "see-all", name: "全能", architecture: { input_modalities: ["text", "image"] } }];
+        { id: "see-all", name: "全能", architecture: { input_modalities: ["text", "image"] } }, ...extraModels];
       return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data }));
     }
     if (request.method !== "POST" || request.url !== "/v1/responses") return response.writeHead(404).end();
