@@ -294,7 +294,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
             Theme::change(mode, None, cx);
             cx.refresh_windows();
         }),
-        "quit" => cx.update(|cx| cx.quit()),
+        "quit" => cx.update(|cx| crate::request_quit(shell, cx)),
         _ => return Err(format!("不认识的命令：{command}")),
     }
     Ok(json!(true))
@@ -308,6 +308,20 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
     let settings = shell.settings();
     let settings = settings.map(|settings| settings.read(cx));
     let transcript = agent.map(|agent| agent.transcript(cx));
+    let settings_status = settings.map(|page| {
+        let settings = page.model.read(cx);
+        json!({
+            "section": page.section(),
+            "filtered": page.active_filter(window, cx).is_some(),
+            "providerForm": settings.preset_id().is_some(),
+            "preset": settings.preset_id(),
+            "busy": settings.is_busy(),
+            "tested": settings.tested(),
+            "error": settings.error(),
+            "vision": settings.vision(),
+            "models": settings.connection().map(|connection| connection.models.len()),
+        })
+    });
     let size = window.viewport_size();
     json!({
         "pid": std::process::id(),
@@ -319,6 +333,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "url": page.map(|page| page.url()),
         "title": page.map(|page| page.title()),
         "loading": page.map(|page| page.is_loading()),
+        "preview": panel.is_some_and(|panel| panel.showing_preview()),
         "zoom": page.map(|page| page.zoom()),
         "pageSize": page.map(|page| page.size()),
         "failure": panel.and_then(|panel| panel.failure(cx)),
@@ -343,20 +358,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "running": agent.is_some_and(|agent| agent.is_running()),
         "ask": agent.and_then(|agent| agent.pending()).map(|ask| ask.title.clone()),
         "askDetail": agent.and_then(|agent| agent.pending()).map(|ask| ask.detail.clone()),
-        "settings": settings.map(|page| {
-            let settings = page.model.read(cx);
-            json!({
-                "section": page.section(),
-                "filtered": page.active_filter(window, cx).is_some(),
-                "providerForm": settings.preset_id().is_some(),
-                "preset": settings.preset_id(),
-                "busy": settings.is_busy(),
-                "tested": settings.tested(),
-                "error": settings.error(),
-                "vision": settings.vision(),
-                "models": settings.connection().map(|connection| connection.models.len()),
-            })
-        }),
+        "settings": settings_status,
         "size": [f32::from(size.width), f32::from(size.height)],
         "panelLeft": shell.panel_left(window),
     })

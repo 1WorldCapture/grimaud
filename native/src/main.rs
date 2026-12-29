@@ -25,6 +25,7 @@ mod store;
 mod testing;
 mod theme;
 mod web;
+mod web_session;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -38,6 +39,8 @@ use agent::models::{Keys, Models};
 use shell::*;
 
 actions!(grimaud, [Quit, Hide, HideOthers, ShowAll]);
+#[cfg(target_os = "macos")]
+actions!(grimaud, [CloseWindow]);
 
 /// 数据目录和应用标识定下后不要再改，否则用户要重新登录
 const DATA_NAME: &str = "com.grimaud.desktop";
@@ -167,6 +170,11 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     };
     let for_shell = desktop.clone();
     let (window, shell) = gpui_kit::open_window(window_options, cx, move |window, cx| {
+        #[cfg(target_os = "macos")]
+        window.on_window_should_close(cx, |_, cx| {
+            cx.defer(|cx| cx.hide());
+            false
+        });
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
         cx.new(|cx| Shell::new(store, models, for_shell, home, window, cx))
     })?;
@@ -174,6 +182,14 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     if let Some(root) = window.downcast::<gpui_kit::base::Root>() {
         root.update(cx, |root, _, _| root.style().background = Some(transparent_black().into())).ok();
     }
+    let main_shell = shell.downgrade();
+    cx.on_action(move |_: &Quit, cx| {
+        if let Some(shell) = main_shell.upgrade() {
+            request_quit(&shell, cx);
+        } else {
+            cx.quit();
+        }
+    });
     if let Some(port) = options.control {
         testing::serve(control::listen(port)?, shell, window, cx);
     }
@@ -184,7 +200,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         async move { desktop.shutdown().await }
     })
     .detach();
-    // 授权悬浮窗不能单独留着，所以主窗口关了就退出
+    // Actual destruction must also dispose of any permission windows.
     let main = window.window_id();
     cx.on_window_closed(move |cx, _| {
         if cx.windows().iter().all(|window| window.window_id() != main) {
@@ -220,6 +236,7 @@ fn current_screen() -> Option<DisplayId> {
 
 /// 例如应用列表的文件坏了。这时不能继续，否则会把用户的数据当成空的盖掉。
 fn show_start_error(error: &anyhow::Error, cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
     struct Failed(String);
     impl Render for Failed {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -235,11 +252,25 @@ fn show_start_error(error: &anyhow::Error, cx: &mut App) {
     cx.on_window_closed(|cx, _| cx.quit()).detach();
 }
 
+fn request_quit(shell: &Entity<Shell>, cx: &mut App) {
+    let Some(panel) = shell.read(cx).web().cloned() else { return cx.quit() };
+    let shot = panel.update(cx, |panel, cx| panel.capture_preview(cx));
+    cx.spawn(async move |cx| {
+        let timeout = cx.background_executor().timer(Duration::from_millis(600));
+        let _ = futures::future::select(shot, timeout).await;
+        cx.update(|cx| cx.quit());
+    }).detach();
+}
+
 fn bind(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    #[cfg(target_os = "macos")]
+    {
+        cx.on_action(|_: &CloseWindow, cx| cx.hide());
+        cx.bind_keys([KeyBinding::new("cmd-w", CloseWindow, None)]);
+    }
     let page = Some(web::PAGE_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
@@ -310,6 +341,8 @@ fn bind(cx: &mut App) {
             item("自动大小", Box::new(ZoomAuto)),
         ]),
         Menu::new("窗口").items([
+            #[cfg(target_os = "macos")]
+            item("关闭窗口", Box::new(CloseWindow)),
             item("最小化", Box::new(Minimize)),
             item("缩放", Box::new(Zoom)),
             item("进入或退出全屏", Box::new(ToggleFullscreen)),

@@ -244,6 +244,7 @@ pub(crate) struct Page {
     pub frame_rate: i32,
     /// Whether the last frame left the page out.
     pub offscreen: bool,
+    pub preloading: bool,
     /// Draw even off screen; see [`crate::WebView::set_keep_drawing`].
     pub keep_drawing: bool,
     /// Whether Chromium was told the page is hidden.
@@ -298,6 +299,7 @@ impl Page {
             next_devtools_id: 1000,
             frame_rate: 60,
             offscreen: false,
+            preloading: false,
             keep_drawing: false,
             hidden: false,
             automated: false,
@@ -932,6 +934,10 @@ fn after_created(page: &PageRef, browser: Browser) {
     })
     .flatten();
     if let Some(host) = browser.host() {
+        if with_page(page, |p| p.preloading).unwrap_or(false) {
+            host.set_audio_muted(1);
+            update_visibility(page);
+        }
         let mut observer = WebDevTools::new(page.clone());
         if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut observer)) {
             update_page(page, move |p| p.registrations.push(registration));
@@ -1441,7 +1447,7 @@ wrap_download_handler! {
             _url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> ::std::os::raw::c_int {
-            runtime::download_dir().is_some() as i32
+            (runtime::download_dir().is_some() && with_page(&self.page, |p| !p.preloading).unwrap_or(false)) as i32
         }
 
         fn on_before_download(
@@ -1451,6 +1457,9 @@ wrap_download_handler! {
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
         ) -> ::std::os::raw::c_int {
+            if with_page(&self.page, |p| p.preloading).unwrap_or(true) {
+                return 0;
+            }
             let (Some(item), Some(callback), Some(dir)) = (download_item, callback, runtime::download_dir()) else {
                 return 0;
             };

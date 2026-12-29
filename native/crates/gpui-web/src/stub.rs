@@ -140,6 +140,14 @@ impl WebView {
         Task::ready(None)
     }
 
+    pub fn has_frame(&self) -> bool { false }
+
+    pub fn can_restore(&self) -> bool { false }
+
+    pub fn preload(&self, _width: f32, _height: f32, _scale: f32, _zoom: f32) {}
+
+    pub fn finish_preload(&self) {}
+
     pub fn is_loading(&self) -> bool {
         false
     }

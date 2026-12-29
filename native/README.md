@@ -16,6 +16,14 @@
 
 构建含 CEF 的版本需要 Node.js 20 以上。`./pack.sh` 自动安装锁定的依赖。直接运行 Cargo 前先执行 `npm ci --prefix mcp-apps --ignore-scripts`，构建脚本会将两个入口打包到 Cargo 输出目录。运行时无需 Node.js。关闭 CEF 的构建仍显示全宽主对话。
 
+## 继续上次的网页
+
+在 macOS 上，点主窗口的红色关闭按钮或按 `⌘W` 会隐藏 Grimaud。再点程序坞图标即可回到原来的工作台。按 `⌘Q` 才会退出，网页中未保存的编辑仍可能丢失。
+
+重新启动后先显示首页，后台按最近使用顺序预加载最多三个有可恢复地址的网页应用。其他应用在点开时加载。恢复地址与添加应用时的首页分开保存，按 `⌘⇧H` 仍能回到原来的首页。恢复仅限同源网页，跳过表单提交结果、常见登录回调和带令牌的链接。预加载会向网站发出请求，但不会启动应用助手。
+
+如果上次的页面快照可用，打开应用时会显示快照和「正在更新页面」。快照不能点击，真实网页载入并画出后即可操作。等待超过 15 秒可以重新加载或回到首页。快照可能包含邮件、聊天等私人内容。右键点击应用栏里的网页应用，取消勾选「保存页面快照」会删除已有快照并停止保存。地址和快照分别保存在本机应用目录的 `web-session.json` 和 `web-preview.jpg`，仅当前用户可读写，未另行加密。移除应用时一并删除，浏览器共享登录数据会保留。
+
 ## 设置
 
 点击应用栏底部的齿轮或按 `⌘,`，在当前窗口打开设置。左侧可以搜索模型服务、系统权限和键盘快捷键，按回车打开首个匹配项。切换分类会保留正在填写的模型配置。按 Esc 每次只退一层。例如，在服务商编辑页搜索模型时，第一次按 Esc 清除搜索并保留表单，第二次放弃未保存的编辑并返回服务商列表，第三次回到工作台。左上角「返回应用」始终直接返回工作台。
@@ -67,6 +75,7 @@ cargo run --no-default-features -- --data /tmp/grimaud
 # Mac 上打包，要先有 Apple Development 证书。第一次会下载约 500MB 的 Chromium
 ./pack.sh
 node test/check.mjs dist/Grimaud.app
+node test/session.mjs dist/Grimaud.app
 node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
 node test/providers.mjs dist/Grimaud.app
