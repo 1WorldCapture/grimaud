@@ -21,7 +21,12 @@ try {
   assert.deepEqual([composer.value, composer.selected, composer.writable], ["", [0, 0], true]);
   await app.send("commit 你好👍");
   await field(({ value, selected }) => value === "你好👍" && selected[0] === 4, "内容和光标跟着变");
-  console.log("✓ 对话的输入框认得出，内容和光标都对");
+  await app.send("key shift-enter");
+  await app.send("commit 第二行");
+  const draft = "你好👍\n第二行";
+  await field(({ value, selected }) => value === draft && selected[0] === draft.length, "多行草稿保留换行和光标位置");
+  assert.equal((await app.send("status")).composer, draft);
+  console.log("✓ 对话输入框可识别，换行后草稿和光标位置正确");
   await app.send("settings");
   await app.send("click 85 105");
   await field(({ role }) => role === "AXTextField", "设置里的输入框");

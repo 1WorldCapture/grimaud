@@ -7,6 +7,8 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::Notification,
+    text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -65,12 +67,12 @@ impl Chat {
         let model = agent.read(cx).thread().clone();
         let view = cx.new(|cx| {
             let mut view = ChatView::new(model, ToolRenderers::default(), window, cx);
-            let (welcome, hint) = if shell.is_some() {
-                ("告诉我你在用的网页或 Mac 软件，我帮你加进来。".into(), "想添加什么应用？比如“添加 GitHub”".into())
+            let (welcome, hint, suggestions) = if shell.is_some() {
+                ("想添加什么应用？".to_string(), "输入应用名称或网址".to_string(), ["添加 GitHub", "添加 Mac 上的备忘录"])
             } else {
-                (format!("我可以帮你操作「{name}」。"), format!("让 {name} 的助手做点什么"))
+                (format!("想让我在 {name} 做什么？"), format!("给 {name} 发送任务"), ["总结当前内容", "帮我查找信息"])
             };
-            view.set_welcome(welcome, std::iter::empty::<String>(), cx);
+            view.set_welcome(welcome, suggestions, cx);
             view.composer().update(cx, |input, cx| input.set_placeholder(hint, window, cx));
             view.embedding = Some(embedding(shell.clone(), agent.clone()));
             view
@@ -125,11 +127,11 @@ impl Chat {
 
     fn header(&self, running: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |id: &'static str, icon: &'static str, tip: &'static str| {
-            Button::new(id).icon(Icon::default().path(icon)).ghost().small().tooltip(tip)
+            Button::new(id).icon(Icon::default().path(icon)).ghost().small().accessibility_label(tip).tooltip(tip)
         };
         let empty = self.view.read(cx).row_count() == 0;
         h_flex()
-            .h(px(46.))
+            .h(px(48.))
             .flex_shrink_0()
             .pr_2()
             .gap_1()
@@ -143,7 +145,7 @@ impl Chat {
                     .pl_4()
                     .gap_2()
                     .when(self.shell.is_none(), |bar| bar.child(app_tile(&self.name, self.icon.clone(), 22.)))
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.name.clone())),
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(self.name.clone())),
             )
             .child(
                 button("reset", "icons/message-square-plus.svg", "新对话，记忆会保留")
@@ -169,21 +171,76 @@ impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(if cx.theme().is_dark() { cx.theme().background } else { cx.theme().popover })
             .child(self.header(self.agent.read(cx).is_running(), cx))
             .child(div().flex_1().min_h_0().child(self.view.clone()))
     }
+}
+
+fn open_link(url: &str, cx: &mut App) {
+    if let Some(url) = parse_web_url(url) {
+        cx.open_url(url.as_str());
+    }
+}
+
+// Only replace URL-shaped labels. Named links, code and the stored Markdown remain intact.
+struct SourceLink;
+
+impl MarkdownPlugin for SourceLink {
+    fn name(&self) -> &str {
+        "grimaud-source"
+    }
+
+    fn parse(&self, node: &markdown_ast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Link(link) = node else { return None };
+        let [markdown_ast::Node::Text(text)] = link.children.as_slice() else { return None };
+        if text.value != link.url {
+            return None;
+        }
+        let label = source_label(&link.url)?;
+        Some(MarkdownNode::new(self.name(), link.url.clone()).text(label).accessibility_label(link.url.clone()))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let url = node.data::<String>().cloned().unwrap_or_default();
+        let tip = url.clone();
+        let theme = cx.theme();
+        div()
+            .id(("source", node.source_range().map_or(0, |range| range.start)))
+            .role(Role::Link)
+            .aria_label(url.clone())
+            .cursor_pointer()
+            .px(px(6.))
+            .rounded(px(9.))
+            .bg(theme.foreground.opacity(0.065))
+            .text_color(theme.muted_foreground)
+            .text_size(px(11.))
+            .line_height(px(17.))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|el| el.bg(theme.foreground.opacity(0.11)).text_color(theme.foreground))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(move |_, _, cx| open_link(&url, cx))
+            .child(node.as_text().to_owned())
+    }
+}
+
+fn source_label(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.port().is_some() || !url.username().is_empty() {
+        return None;
+    }
+    let host = url.host_str()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    // Keep the whole domain visible, including its suffix, even in a narrow pane.
+    (host.len() <= 24 && raw.len() > host.len() + 10).then(|| host.to_owned())
 }
 
 fn embedding(shell: Option<WeakEntity<Shell>>, agent: Entity<Agent>) -> Embedding {
     let home = shell.clone();
     let setup = agent.clone();
     Embedding {
-        open_link: |url, cx| {
-            if let Some(url) = parse_web_url(url) {
-                cx.open_url(url.as_str());
-            }
-        },
+        format_reply: |view| view.plugin(SourceLink),
+        open_link,
         field: |state, input, window, cx| field::textarea(state, |_| input, window, cx).into_any_element(),
         welcome_action: Box::new(move |cx| {
             let shell = home.clone().filter(|_| !setup.read(cx).has_model())?;
@@ -242,4 +299,24 @@ fn added(shell: Option<&WeakEntity<Shell>>, id: &str, cx: &App) -> AnyElement {
         .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme.primary).child("打开"))
         .on_click(move |_, window, cx| shell.update(cx, |shell, cx| shell.open_added(&id, window, cx)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_label;
+
+    #[test]
+    fn source_labels_keep_the_real_host_and_leave_ambiguous_links_alone() {
+        assert_eq!(source_label("https://www.x.com/user/status/123?lang=zh").as_deref(), Some("x.com"));
+        for url in [
+            "https://x.com",
+            "mailto:you@x.com",
+            "file:///tmp/document",
+            "https://x.com@other.example/a",
+            "http://localhost:8000/path",
+            "https://this-is-a-very-long-domain.example.com/path",
+        ] {
+            assert_eq!(source_label(url), None, "{url}");
+        }
+    }
 }
