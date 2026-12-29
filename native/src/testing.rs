@@ -265,8 +265,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 })
                 .map_err(fail)??;
         }
-        // connect 网址 密钥；choose 模型；save
-        "connect" | "choose" | "save" => window
+        "connect" | "choose" | "probe" | "save" => window
             .update(cx, |_, window, cx| {
                 let settings = shell.read(cx).settings().ok_or("没有打开设置")?.read(cx).model.clone();
                 settings.update(cx, |settings, cx| match command {
@@ -284,6 +283,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                         settings.connect(cx);
                     }
                     "choose" => settings.choose(rest, cx),
+                    "probe" => settings.probe(cx),
                     _ => settings.save(cx),
                 });
                 Ok::<_, String>(())
@@ -351,6 +351,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
                 "providerForm": settings.preset_id().is_some(),
                 "preset": settings.preset_id(),
                 "busy": settings.is_busy(),
+                "tested": settings.tested(),
                 "error": settings.error(),
                 "vision": settings.vision(),
                 "models": settings.connection().map(|connection| connection.models.len()),

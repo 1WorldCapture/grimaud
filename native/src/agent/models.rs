@@ -103,7 +103,7 @@ pub struct Provider {
     #[serde(default)]
     legacy: bool,
     #[serde(default)]
-    needs_probe: bool,
+    pub needs_probe: bool,
 }
 
 impl Provider {
@@ -125,6 +125,12 @@ impl Provider {
 
     pub fn model(&self, id: &str) -> Option<&Listed> {
         self.models.iter().find(|m| m.id == id)
+    }
+
+    fn selected(&self) -> Result<&Listed> {
+        let model = self.model(&self.preferred).context("请先选择模型")?;
+        ensure!(model.tools != Some(false), "此模型不支持工具调用，请换一个模型");
+        Ok(model)
     }
 
     fn account(&self) -> Option<String> {
@@ -166,9 +172,15 @@ impl Config {
     }
 
     pub fn resolve(&self, target: &str) -> Result<(&Provider, &Listed, &Pick)> {
+        let selection = self.selection(target)?;
+        ensure!(!selection.0.needs_probe, "旧版连接需要先在设置中测试模型并保存");
+        Ok(selection)
+    }
+
+    // A migrated connection can be edited before its protocol is verified for chat.
+    fn selection(&self, target: &str) -> Result<(&Provider, &Listed, &Pick)> {
         let pick = self.routes.get(target).or_else(|| self.routes.get(DEFAULT)).context("还没有设置模型，请点左下角的设置")?;
         let p = self.provider(&pick.provider).context("请重新选择服务商")?;
-        ensure!(!p.needs_probe, "请先在设置中重新试用旧版模型");
         let model = p.model(&pick.model).filter(|m| m.enabled).context("所选模型已停用，请先在「对话模型」中更换")?;
         ensure!(model.tools != Some(false), "所选模型不支持工具调用");
         if let Some(effort) = &pick.effort {
@@ -182,7 +194,7 @@ impl Config {
             ensure!(self.routes.contains_key(DEFAULT) && self.routes.contains_key(HOME), "请先设置主对话和应用默认模型");
         }
         for target in self.routes.keys() {
-            self.resolve(target)?;
+            self.selection(target)?;
         }
         Ok(())
     }
@@ -284,7 +296,7 @@ async fn connect(p: &Provider, key: &str) -> Result<Connection> {
     }
     let models = catalog::models(&p.preset).to_vec();
     ensure!(!models.is_empty(), "{issue}。可以手动填写模型 ID。");
-    Ok(Connection { base_url: base, models, notice: Some(format!("{issue}。以下来自 Models.dev，请试用确认权限。")) })
+    Ok(Connection { base_url: base, models, notice: Some(format!("{issue}。以下来自 Models.dev，可测试模型确认权限。")) })
 }
 
 /// reqwest 的错误只说“发送失败”，真正的原因在最里面
@@ -481,6 +493,7 @@ impl Models {
         match pick {
             Some(p) => {
                 c.routes.insert(target.into(), p);
+                c.resolve(target)?;
             }
             None => {
                 c.routes.remove(target);
@@ -532,7 +545,17 @@ impl Models {
         RUNTIME.spawn(async move { connect(&p, &key).await }).await?
     }
 
-    pub async fn save(self: Rc<Self>, mut p: Provider, typed: String) -> Result<()> {
+    pub async fn probe(self: Rc<Self>, mut p: Provider, typed: String) -> Result<()> {
+        p.base_url = normalize(&p.base_url)?;
+        let model = p.selected()?.clone();
+        let key = self.key(&p, &typed).await?;
+        let ready = Ready { model, scope: p.scope(), base_url: p.base_url, api: p.api, effort: None, key };
+        tokio_util::task::AbortOnDropHandle::new(RUNTIME.spawn(codex::probe(ready)))
+            .await?
+            .map_err(|e| anyhow!("测试失败，{}", super::prompt::explain(&format!("{e:#}"))))
+    }
+
+    pub async fn save(self: Rc<Self>, mut p: Provider, typed: String, tested: bool) -> Result<()> {
         p.base_url = normalize(&p.base_url)?;
         ensure!(!p.name.trim().is_empty(), "请填写连接名称");
         let old = self.config.borrow().provider(&p.id).cloned();
@@ -543,22 +566,16 @@ impl Models {
             );
         }
         ensure!(!self.config.borrow().providers.iter().any(|q| q.id != p.id && q.name == p.name), "连接名称已存在，请换一个名称");
-        let key = self.key(&p, &typed).await?;
-        let model = p.model(&p.preferred).context("请先选择试用模型")?.clone();
-        ensure!(model.tools != Some(false), "此模型不支持工具调用，请换一个模型");
-        let ready = Ready { model, base_url: p.base_url.clone(), scope: p.scope(), api: p.api, effort: None, key: key.clone() };
-        RUNTIME
-            .spawn(async move { codex::probe(ready).await })
-            .await?
-            .map_err(|e| anyhow!("试用失败，{}", super::prompt::explain(&format!("{e:#}"))))?;
-        if let Some(model) = p.models.iter_mut().find(|m| m.id == p.preferred) {
+        p.selected()?;
+        if tested && let Some(model) = p.models.iter_mut().find(|m| m.id == p.preferred) {
             model.tools = Some(true);
+            p.needs_probe = false;
         }
         let old_account = old.as_ref().and_then(Provider::account);
-        let replace_key = p.legacy || !typed.trim().is_empty();
-        p.legacy = false;
-        p.needs_probe = false;
-        let mut pending = if replace_key && !key.is_empty() {
+        let replace_key = !typed.trim().is_empty();
+        let mut pending = if replace_key {
+            let key = typed.trim().to_owned();
+            p.legacy = false;
             p.credential = Some(Uuid::new_v4().to_string());
             let account = p.account().context("缺少密钥标识")?;
             let keys = self.keys.clone();
@@ -672,6 +689,53 @@ mod tests {
         .unwrap();
         assert_eq!(old.model.name, "旧模型");
         assert!(!old.supports_codex());
+    }
+
+    #[test]
+    fn renaming_an_unverified_legacy_connection_keeps_its_key_and_chat_guard() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("model.json");
+        let keys = Keys::memory();
+        write_json(&path, &json!({"baseUrl":"https://api.test/v1","model":{"id":"a","name":"A"},"vision":true,"api":"openai-completions"}))
+            .unwrap();
+        keys.write("https://api.test", "original").unwrap();
+        let store = Models::open(path.clone(), keys.clone()).unwrap();
+        let mut p = store.snapshot().providers.remove(0);
+        p.name = "工作代理".into();
+        RUNTIME.block_on(store.clone().save(p.clone(), String::new(), false)).unwrap();
+        let reopened = Models::open(path, keys).unwrap();
+        let saved = reopened.snapshot().providers.remove(0);
+        assert_eq!(saved.name, p.name);
+        assert_eq!(saved.account(), p.account());
+        assert_eq!(saved.models, p.models);
+        assert!(!reopened.configured(HOME));
+        RUNTIME.block_on(reopened.clone().save(saved, String::new(), true)).unwrap();
+        let ready = RUNTIME.block_on(reopened.ready(HOME)).unwrap();
+        assert_eq!(ready.key, "original");
+        assert_eq!(ready.model.tools, Some(true));
+    }
+
+    #[test]
+    fn saving_does_not_read_missing_credentials_or_infer_tool_support() {
+        let temp = tempfile::tempdir().unwrap();
+        let keys = Keys::memory();
+        let store = Models::open(temp.path().join("model.json"), keys.clone()).unwrap();
+        let mut p = Provider::new("custom");
+        p.base_url = "http://127.0.0.1:1/v1".into();
+        p.preferred = "manual".into();
+        p.models.push(Listed { enabled: true, ..Listed::manual("manual") });
+        RUNTIME.block_on(store.clone().save(p, "old".into(), false)).unwrap();
+        let mut p = store.snapshot().providers.remove(0);
+        let account = p.account().unwrap();
+        keys.delete(&account).unwrap();
+        p.name = "离线".into();
+        RUNTIME.block_on(store.clone().save(p.clone(), String::new(), false)).unwrap();
+        let saved = store.snapshot().providers.remove(0);
+        assert_eq!(saved.name, p.name);
+        assert_eq!(saved.account(), Some(account));
+        assert_eq!(saved.models[0].tools, None);
+        RUNTIME.block_on(store.clone().save(saved, "new".into(), false)).unwrap();
+        assert_eq!(RUNTIME.block_on(store.ready(HOME)).unwrap().key, "new");
     }
 
     #[test]

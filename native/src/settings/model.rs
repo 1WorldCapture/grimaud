@@ -19,6 +19,7 @@ use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq)]
 enum Busy {
     Connecting,
+    Testing,
     Saving,
 }
 
@@ -34,6 +35,7 @@ pub struct ModelForm {
     connection: Option<Connection>,
     chosen: Option<String>,
     vision: bool,
+    tested: bool,
     busy: Option<Busy>,
     error: Option<String>,
     task: Option<Task<()>>,
@@ -62,6 +64,7 @@ impl ModelForm {
         let mut subscriptions: Vec<_> = [&base_url, &key]
             .map(|input| {
                 cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change if this.editing => this.reset_request(cx),
                     InputEvent::Change => this.clear(window, cx),
                     InputEvent::PressEnter { .. } if this.connection.is_none() => this.connect(cx),
                     InputEvent::PressEnter { .. } => this.save(cx),
@@ -87,6 +90,7 @@ impl ModelForm {
             connection: None,
             chosen: None,
             vision: false,
+            tested: false,
             busy: None,
             error: None,
             task: None,
@@ -95,15 +99,20 @@ impl ModelForm {
         }
     }
 
-    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset_request(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.busy = None;
+        self.tested = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_request(cx);
         self.connection = None;
         self.chosen = None;
         self.vision = false;
-        self.error = None;
         self.search.update(cx, |field, cx| field.set_value("", window, cx));
-        cx.notify();
     }
 
     pub fn edit(&mut self, draft: Option<Provider>, editing: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -152,9 +161,8 @@ impl ModelForm {
         let previous = p.clone();
         let request = self.models.clone().list(p, self.key.read(cx).value().to_string());
         self.busy = Some(Busy::Connecting);
+        self.tested = false;
         self.error = None;
-        self.chosen = None;
-        self.connection = None;
         cx.notify();
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -172,6 +180,8 @@ impl ModelForm {
                                 connection.models.push(old.clone());
                             }
                         }
+                        this.chosen = None;
+                        this.vision = false;
                         this.connection = Some(connection);
                         this.choose(&previous.preferred, cx);
                     }
@@ -219,28 +229,59 @@ impl ModelForm {
         }
         let Some(m) = self.connection.as_ref().and_then(|c| c.models.iter().find(|m| m.id == id)) else { return };
         self.vision = m.vision.unwrap_or(false);
+        self.tested = false;
         self.chosen = Some(id.into());
         self.error = None;
         cx.notify();
+    }
+
+    fn selection(&self, cx: &App) -> Option<Provider> {
+        let mut p = self.provider(cx)?;
+        let c = self.connection.as_ref()?;
+        let id = self.chosen.as_ref()?;
+        p.base_url = c.base_url.clone();
+        let unchanged = p.preferred == *id && p.models == c.models && p.model(id)?.vision.unwrap_or(false) == self.vision;
+        if unchanged {
+            // A rename must preserve model edits made on the management page.
+            p.models = self.models.snapshot().provider(&p.id)?.models.clone();
+        } else {
+            p.models = c.models.clone();
+            let m = p.models.iter_mut().find(|m| m.id == *id)?;
+            m.vision = Some(self.vision);
+            m.enabled = true;
+        }
+        p.preferred = id.clone();
+        Some(p)
+    }
+
+    pub fn probe(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(p) = self.selection(cx) else { return };
+        let request = self.models.clone().probe(p, self.key.read(cx).value().to_string());
+        self.busy = Some(Busy::Testing);
+        self.tested = false;
+        self.error = None;
+        cx.notify();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                this.tested = result.is_ok();
+                this.error = result.err().map(|e| format!("{e:#}"));
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
-        let (Some(mut p), Some(c), Some(id)) = (self.provider(cx), &self.connection, &self.chosen) else { return };
-        p.base_url = c.base_url.clone();
-        p.preferred = id.clone();
-        p.models = c.models.clone();
-        if p.name.is_empty() {
-            self.error = Some("请填写连接名称".into());
-            cx.notify();
-            return;
-        }
-        let Some(m) = p.models.iter_mut().find(|m| m.id == *id) else { return };
-        m.enabled = true;
-        m.vision = Some(self.vision);
-        let request = self.models.clone().save(p, self.key.read(cx).value().to_string());
+        let Some(p) = self.selection(cx) else { return };
+        let request = self.models.clone().save(p, self.key.read(cx).value().to_string(), self.tested);
         self.busy = Some(Busy::Saving);
         self.error = None;
         cx.notify();
@@ -260,6 +301,9 @@ impl ModelForm {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+    pub fn tested(&self) -> bool {
+        self.tested
     }
     pub fn is_busy(&self) -> bool {
         self.busy.is_some()
@@ -513,15 +557,16 @@ impl Render for ModelForm {
             );
         if let Some(c) = &self.connection {
             view = view
-                .child(heading(format!("选择试用模型（{}）", c.models.len()), cx).mt_2())
+                .child(heading(format!("选择模型（{}）", c.models.len()), cx).mt_2())
                 .when_some(c.notice.clone(), |s, n| s.child(note(n, cx)))
                 .when(c.models.len() > 8, |s| s.child(field::input(&self.search, |i| i.cleanable(true), window, cx)))
                 .child(self.list(c, cx))
                 .when_some(self.chosen.clone(), |s, id| {
                     s.child(h_flex().gap_3().child(div().flex_1().min_w_0().truncate().child(id)).child(
-                        Checkbox::new("vision").label("支持看图").checked(self.vision).disabled(saving).on_click(cx.listener(
+                        Checkbox::new("vision").label("支持看图").checked(self.vision).disabled(busy).on_click(cx.listener(
                             |this, checked: &bool, _, cx| {
                                 this.vision = *checked;
+                                this.tested = false;
                                 cx.notify();
                             },
                         )),
@@ -531,13 +576,33 @@ impl Render for ModelForm {
         view.children(error())
             .when(self.connection.is_some(), |s| {
                 s.child(
-                    h_flex().justify_between().gap_3().child(note("试用会调用一次测试工具。成功后启用此模型。", cx)).child(
-                        Button::new("save-model")
-                            .primary()
-                            .label(if saving { "试用中…" } else { "试用并保存" })
-                            .disabled(busy || self.chosen.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(if self.tested {
+                            note("测试通过，模型支持工具调用。", cx).text_color(theme.primary)
+                        } else {
+                            note(
+                                if p.needs_probe {
+                                    "旧版连接需测试通过并保存后才能用于对话。"
+                                } else {
+                                    "测试可能产生费用。保存不会调用模型。"
+                                },
+                                cx,
+                            )
+                        }))
+                        .child(
+                            Button::new("test-model")
+                                .label(if self.busy == Some(Busy::Testing) { "测试中…" } else { "测试模型" })
+                                .disabled(busy || self.chosen.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| this.probe(cx))),
+                        )
+                        .child(
+                            Button::new("save-model")
+                                .primary()
+                                .label(if saving { "保存中…" } else { "保存" })
+                                .disabled(busy || self.chosen.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
                 )
             })
             .when(self.editing, |s| {

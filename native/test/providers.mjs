@@ -12,7 +12,9 @@ const site = await startSite();
 const seen = [];
 const protocols = ["responses", "chat", "messages", "gemini"];
 let skipTool = false;
+let requests = 0;
 const server = createServer(async (req, res) => {
+  requests++;
   const key = req.headers["x-api-key"] ?? req.headers["x-goog-api-key"] ?? req.headers.authorization?.slice(7);
   const api = protocols.find((p) => key === "private-" + p);
   if (!api) return res.writeHead(401).end();
@@ -108,22 +110,34 @@ try {
     await send("choose shared");
     if (api === "responses") {
       skipTool = true;
-      await send("save");
+      await send("probe");
       assert.match((await settled()).settings.error, /工具/);
       await assert.rejects(readFile(join(data, "model.json")), { code: "ENOENT" });
       skipTool = false;
-      console.log("✓ 只返回文字的模型未通过工具试用，也未保存连接");
+      console.log("✓ 模型未调用工具时提示测试失败，保留草稿且不写入连接");
+    } else {
+      const before = await readFile(join(data, "model.json"), "utf8");
+      const count = requests;
+      await send("probe");
+      const { settings } = await settled();
+      assert.ok(settings?.tested, settings?.error);
+      assert.ok(requests > count);
+      assert.equal(await readFile(join(data, "model.json"), "utf8"), before);
     }
+    const count = requests;
     await send("save");
     const result = await settled();
-    assert.equal(result.settings, null, "试用 " + api + " 失败 " + result.settings?.error);
-    console.log("✓ " + api + " 连接和试用");
+    assert.equal(result.settings, null, "保存 " + api + " 失败 " + result.settings?.error);
+    assert.equal(requests, count, "保存不应发出任何请求");
+    console.log("✓ " + api + " 测试与保存独立，保存不访问服务商");
   }
   const file = await readFile(join(data, "model.json"), "utf8");
   assert.ok(!file.includes("private-"));
   const saved = JSON.parse(file);
   assert.equal(saved.providers.length, 4);
-  assert.ok(saved.providers.every((p) => p.models[0].tools && p.models[0].enabled));
+  assert.equal(saved.providers[0].models[0].tools, null, "未通过测试不能标记为支持工具");
+  assert.ok(saved.providers.slice(1).every((p) => p.models[0].tools));
+  assert.ok(saved.providers.every((p) => p.models[0].enabled));
   assert.equal(new Set(saved.providers.map((p) => p.credential)).size, 4);
   await send("settings");
   await send("route home 0 shared high");

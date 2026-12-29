@@ -39,8 +39,9 @@ impl Routing {
 
     fn row(&self, title: &str, target: &str, c: &Config, cx: &mut Context<Self>) -> Div {
         let mut view = v_flex().gap_2().py_4().border_b_1().border_color(cx.theme().border);
-        let Ok((provider, model, selected)) = c.resolve(target) else {
-            return view.child(note("请先在「模型服务商」中添加并试用模型。", cx));
+        let (provider, model, selected) = match c.resolve(target) {
+            Ok(selection) => selection,
+            Err(error) => return view.child(note(error.to_string(), cx)),
         };
         let app = target != DEFAULT && target != HOME;
         let inherited = app && !c.routes.contains_key(target);
@@ -48,7 +49,7 @@ impl Routing {
         if app {
             options.push(("跟随应用默认".to_string(), None, inherited));
         }
-        for p in &c.providers {
+        for p in c.providers.iter().filter(|p| !p.needs_probe) {
             for m in p.models.iter().filter(|m| m.enabled && m.tools != Some(false)) {
                 let active = p.id == provider.id && model.id == m.id;
                 let pick =
