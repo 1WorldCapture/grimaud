@@ -48,6 +48,9 @@ const setModel = async (id) => {
   await app.send(`choose ${id}`);
   await app.send("save");
   await until(async () => !(await status()).settings, "保存后关掉设置");
+  await app.send("settings");
+  await app.send("route default 0 " + id);
+  await app.send("key escape");
   return found;
 };
 

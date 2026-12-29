@@ -1,6 +1,7 @@
 //! Each assistant owns an isolated Codex conversation and a main-thread tool dispatcher.
 
 mod ax_tree;
+mod bridge;
 mod codex;
 mod conversation;
 mod home;
@@ -135,7 +136,7 @@ impl Agent {
     }
 
     pub fn has_model(&self) -> bool {
-        self.models.saved().is_some_and(|model| model.supports_codex())
+        self.models.configured(self.app.as_ref().map_or(models::HOME, |a| &a.id))
     }
 
     pub fn transcript(&self, cx: &App) -> Vec<Item> {
@@ -238,13 +239,13 @@ impl Agent {
 
     async fn work(this: &WeakEntity<Self>, text: String, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
         let (ready, dir, app, stage) = this.read_with(cx, |this, _| {
-            (this.models.ready(), this.dir.clone(), this.app.clone(), this.stage.clone())
+            (this.models.ready(this.app.as_ref().map_or(models::HOME, |a| &a.id)), this.dir.clone(), this.app.clone(), this.stage.clone())
         })?;
         let ready = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             ready = ready => ready?,
         };
-        let vision = ready.saved.vision;
+        let vision = ready.model.vision.unwrap_or(false);
 
         let (calls, incoming) = async_channel::unbounded();
         let definitions = match &stage {

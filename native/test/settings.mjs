@@ -21,7 +21,7 @@ const search = async (query) => {
 try {
   await send("type draft");
   await send(`click 36 ${(await status()).size[1] - 26}`);
-  assert.equal((await page()).section, "模型服务");
+  assert.equal((await page()).section, "模型服务商");
   await send("click 70 60");
   assert.equal(await page(), null);
   await send("type 1");
@@ -46,7 +46,7 @@ try {
   assert.equal((await status()).selected, "表单");
   assert.equal((await status()).bar, false);
   await search("API");
-  assert.equal((await page()).section, "模型服务");
+  assert.equal((await page()).section, "模型服务商");
   assert.equal((await page()).vision, true);
   assert.equal((await page()).models, 2);
   console.log("✓ 搜索并切换分类，保留模型选择，隔离工作台快捷键");
@@ -57,7 +57,7 @@ try {
   await send("dark");
   await send("resize 900 560");
   await until(async () => (await status()).size.join() === "900,560", "最小窗口");
-  await send("click 90 265");
+  await send("click 90 330");
   assert.equal((await page()).section, "系统权限");
   await send("key escape");
   assert.equal(await page(), null);

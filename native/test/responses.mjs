@@ -10,7 +10,7 @@ export function lastText({ input }) {
     .flatMap(({ output }) => typeof output === "string" ? [output] : output.map((part) => part.text).filter(Boolean)).join("\n");
 }
 
-async function stream(response, blocks, id) {
+export async function stream(response, blocks, id) {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const send = (name, fields) => {
     const type = "response." + name;
@@ -63,7 +63,10 @@ export async function startFakeModel() {
     }
     if (request.method !== "POST" || request.url !== "/v1/responses") return response.writeHead(404).end();
     const body = JSON.parse(raw);
-    if (body.input.at(-1)?.content?.[0]?.text === "回复 OK") return stream(response, [say("OK")], "probe");
+    if (body.tools?.some(t => t.name === "grimaud_probe")) {
+      const called = body.input.some(t => t.type === "function_call_output");
+      return stream(response, [called ? say("OK") : tool("grimaud_probe")], called ? "confirmed" : "probe");
+    }
     requests.push(body);
     try {
       const step = script.shift();

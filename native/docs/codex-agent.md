@@ -4,9 +4,23 @@
 
 ## 模型与旧数据
 
-服务须提供模型列表和流式 Responses API。模型设置先拉取列表，再由 App Server 发一条“回复 OK”的试用请求。成功后保存配置，API key 继续使用系统钥匙串。旧模型设置仍可打开，需重新试用。仅提供 Chat Completions 或 Anthropic Messages 的端点无法使用。
+[模型服务商](../src/agent/models/catalog.rs) 按地区分别指定接口和目录 ID。Kimi Code 的订阅和 Moonshot 开放平台的 API 账号分别添加。每条连接拥有独立 ID 和钥匙串条目。切换地区会清空待提交的密钥和模型列表。已有连接只允许更新名称、模型和密钥，更改地区、地址或协议需要添加新连接。
 
-旧对话、记忆和技能保留。旧版的模型日志只用于恢复缺失的工具卡片预览，不会自动发给新的服务。切换 Base URL 后从空的模型上下文开始。同一 Base URL 下更换模型时沿用已有上下文。应用内保存的记忆和技能仍可由该应用助手按需读取。
+| 服务 | 中国大陆 | 国际 |
+| --- | --- | --- |
+| Moonshot | `moonshotai-cn` · api.moonshot.cn/v1 | `moonshotai` · api.moonshot.ai/v1 |
+| 智谱 GLM | `zhipuai` · open.bigmodel.cn/api/paas/v4 | `zai` · api.z.ai/api/paas/v4 |
+| 智谱 Coding Plan | `zhipuai-coding-plan` · open.bigmodel.cn/api/v1 | `zai-coding-plan` · api.z.ai/api/v1 |
+| Kimi Code | `kimi-code-plan-cn` · api.kimi.com/coding/v1 | `kimi-code-plan-global` · api.kimi.ai/coding/v1 |
+| MiniMax | `minimax-cn` · api.minimax.cn/v1 | `minimax` · api.minimax.io/v1 |
+
+目录设计参考 [ORCA 的服务商目录](https://github.com/Nethyric/orca/blob/main/src/core/catalog.js)。优先查询服务商的 `/models`，按对应地区的 [Models.dev](https://models.dev/) 快照补充上下文、视觉、工具和推理档位。服务商无法列举模型时，内置连接可使用离线目录。认证失败会提示检查密钥。自定义连接可以手填模型 ID，同名模型的目录记录一致时才补充能力。目录不提供请求地址，也不会收到用户的密钥。开发者可在 `native/` 执行 `node vendor/models-dev/update.mjs` 更新裁剪后的快照，或传入本地 api.json 路径。提交前检查目录差异和地区测试。
+
+Codex 始终使用 Responses。未单独设定推理强度的 Responses 连接直接访问服务商。其他请求通过[本机协议转换](../src/agent/bridge/mod.rs)注入推理参数或转换为 Chat Completions、Anthropic Messages、Gemini 流式接口。转换服务仅在本轮监听随机回环端口，使用一次性令牌，推理签名只在本轮内回传。保存前用临时会话调用一次 `grimaud_probe` 并等待最终回复。试用不会读取工作台数据，也不会执行应用操作。
+
+`model.json` 保存连接和对话分配，不含密钥。旧版单连接在读取时转换，首次保存设置时写入新结构。已经使用 Responses 的配置可以沿用，其他旧协议需重新试用。主对话和应用默认各自有独立的分配，未单独配置的应用跟随应用默认。移除应用时清除其分配。
+
+旧对话、记忆和技能保留。切换连接后，下一轮会从空的模型上下文开始，即便两条连接的地址相同。同一连接内更换模型时沿用近期上下文。每个助手只保存最近使用的连接上下文。界面上的聊天记录继续保留，应用内记忆和技能仍可由该应用助手按需读取。
 
 ## 一轮任务
 
@@ -28,6 +42,7 @@ cargo check --locked --no-default-features --features dox
 ./pack.sh
 node test/home.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/providers.mjs dist/Grimaud.app
 ```
 
 桌面测试需要辅助功能和屏幕录制授权，会打开临时 TextEdit 文稿并切换到 Finder。具备条件后执行 `node test/desktop.mjs dist/Grimaud.app`。

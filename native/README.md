@@ -20,7 +20,10 @@
 
 点击应用栏底部的齿轮或按 `⌘,`，在当前窗口打开设置。左侧可以搜索模型服务、系统权限和键盘快捷键，按回车打开首个匹配项。切换分类会保留正在填写的模型配置。点击左上角「返回应用」或按 Esc 放弃未保存的修改，回到原来的工作台。
 
-在「模型服务」中填写 Base URL 和 API Key，连接后选择默认模型，确认是否支持看图。试用成功后自动保存并返回应用。所有应用共用这项配置。
+1. 在「模型服务商」选择 OpenAI、Google Gemini、Anthropic、DeepSeek、Kimi Code、Moonshot、智谱、MiniMax、OpenRouter 或自定义。Moonshot 和智谱均可选中国大陆或国际。智谱的普通 API 和 Coding Plan 分开配置。自定义连接需要选择协议并填写 Base URL。可以添加多个同厂商或自定义账号，每个连接取一个不同的名称。
+2. 填写 API Key 后点击「获取模型」，也可以手动填写模型 ID。确认看图能力，点击「试用并保存」。应用会请求模型执行一次无副作用的测试工具并回复，可能产生少量 API 费用。成功后，首个连接的试用模型会用于主对话和应用默认设置。
+3. 「模型管理」中可以搜索、启用其他模型，或修正看图能力。停用正在使用的模型前，先在「对话模型」中更改分配。
+4. 在「对话模型」分别选择主对话、应用默认和单个应用的模型。具有可选推理档位的模型会显示推理菜单。单独调整某个应用的推理会固定当前模型，选「跟随应用默认」可恢复继承。修改会立即保存，从下一轮对话开始生效。
 
 ## 对话
 
@@ -66,6 +69,7 @@ cargo run --no-default-features -- --data /tmp/grimaud
 node test/check.mjs dist/Grimaud.app
 node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/providers.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
 node test/dashboard.mjs dist/Grimaud.app

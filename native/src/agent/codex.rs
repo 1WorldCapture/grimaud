@@ -127,14 +127,14 @@ fn executable() -> Result<PathBuf> {
 
 fn configuration(ready: &Ready) -> Result<String> {
     let mut provider = json!({
-        "name": "Grimaud", "wire_api": "responses", "base_url": ready.saved.base_url,
+        "name": "Grimaud", "wire_api": "responses", "base_url": ready.base_url,
         "stream_max_retries": 0, "request_max_retries": 2
     });
     if !ready.key.is_empty() {
         provider["env_key"] = json!("GRIMAUD_MODEL_KEY");
     }
     let mut config = json!({
-        "model_provider": "grimaud", "model": ready.saved.model.id,
+        "model_provider": "grimaud", "model": ready.model.id,
         "model_providers": {"grimaud": provider},
         "web_search": "disabled", "sandbox_mode": "read-only", "approval_policy": "never",
         "features": {
@@ -144,7 +144,7 @@ fn configuration(ready: &Ready) -> Result<String> {
             "browser_use":false, "in_app_browser":false, "code_mode_host":false
         }
     });
-    if let Some(size) = ready.saved.model.context_window {
+    if let Some(size) = ready.model.context_window {
         config["model_context_window"] = json!(size);
     }
     Ok(toml::to_string(&config)?)
@@ -259,7 +259,7 @@ impl Request {
                 .collect(),
         );
         let params = json!({
-            "baseInstructions":self.prompt,"model":self.ready.saved.model.id,
+            "baseInstructions":self.prompt,"model":self.ready.model.id,
             "modelProvider":"grimaud","sandbox":"read-only","approvalPolicy":"never",
             "experimentalRawEvents":true,"dynamicTools":tools,"environments":[],"ephemeral":true
         });
@@ -277,11 +277,12 @@ impl Request {
             return Ok(());
         }
         let path = home.join("session.json");
-        let mut session = Session::load(&path, &self.ready.saved.base_url)?;
-        let budget = self.ready.saved.model.context_window.unwrap_or(128_000).clamp(1024, 256_000) as usize;
+        let mut session = Session::load(&path, &self.ready.scope)?;
+        let budget = self.ready.model.context_window.unwrap_or(128_000).clamp(1024, 256_000) as usize;
         session.trim(budget);
         let tmp = tempfile::tempdir()?;
-        let mut server = Server::spawn(tmp.path(), &self.ready)?;
+        let bridge = super::bridge::Bridge::start(&self.ready).await?;
+        let mut server = Server::spawn(tmp.path(), bridge.as_ref().map_or(&self.ready, |b| &b.local))?;
         let mut current = Vec::new();
         let result = self.drive(&mut server, &session, &mut current).await;
         server.close().await;
@@ -304,7 +305,7 @@ impl Request {
                 .rpc(
                     "turn/start",
                     json!({
-                        "threadId":thread,"input":[{"type":"text","text":self.text}],"environments":[]
+                        "threadId":thread,"effort":self.ready.effort,"input":[{"type":"text","text":self.text}],"environments":[]
                     }),
                 )
                 .await?;
@@ -411,7 +412,7 @@ impl Request {
             preview.push(Content::Text { text });
         }
         if let Some(image) = output.image {
-            ensure!(self.ready.saved.vision, "当前模型不支持图片");
+            ensure!(self.ready.model.vision.unwrap_or(false), "当前模型不支持图片");
             content.push(json!({"type":"inputImage","imageUrl":format!("data:{};base64,{}", image.mime_type,image.data)}));
             preview.push(Content::Image);
         }
@@ -428,18 +429,35 @@ impl Request {
 
 pub(super) async fn probe(ready: Ready) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (calls, _) = async_channel::bounded(1);
+    let (calls, incoming) = async_channel::bounded(1);
     let (events, _) = tokio::sync::mpsc::unbounded_channel();
     let request = Request {
         ready,
-        tools: vec![],
-        prompt: "请只回复 OK。".into(),
-        text: "回复 OK".into(),
+        tools: vec![ToolDef::new("grimaud_probe", "测试工具连接，返回 OK。", json!({}), &[])],
+        prompt: "先调用一次 grimaud_probe，再原样回复工具返回的文字。".into(),
+        text: "请调用 grimaud_probe 测试连接。".into(),
         events,
         calls,
         cancel: CancellationToken::new(),
     };
-    timeout(Duration::from_secs(60), request.run(dir.path())).await.context("一分钟没有回复")?
+    let test = async {
+        let run = request.run(dir.path());
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            result = &mut run => {
+                result?;
+                bail!("模型没有按要求调用测试工具，请选择支持工具的模型")
+            }
+            call = incoming.recv() => {
+                let call = call?;
+                incoming.close();
+                call.reply.send(Ok(String::from("OK").into())).await.map_err(|_| anyhow::anyhow!("测试工具已停止"))?;
+                run.await
+            }
+        }
+    };
+    timeout(Duration::from_secs(60), test).await.context("一分钟没有回复")?
 }
 
 #[cfg(test)]
