@@ -273,7 +273,7 @@ fn bind(cx: &mut App) {
     };
     cx.set_menus([
         Menu::new("Grimaud").items([
-            item("模型设置", Box::new(OpenSettings)),
+            item("设置…", Box::new(OpenSettings)),
             MenuItem::separator(),
             MenuItem::os_submenu("服务", SystemMenuType::Services),
             MenuItem::separator(),

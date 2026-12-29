@@ -46,6 +46,12 @@ enum Panel {
     Desktop(Entity<DesktopPanel>),
 }
 
+struct SettingsPage {
+    view: Entity<Settings>,
+    previous_focus: FocusHandle,
+    _done: Subscription,
+}
+
 pub struct Shell {
     store: Store,
     models: Rc<Models>,
@@ -70,7 +76,7 @@ pub struct Shell {
     resizing: bool,
     focus: FocusHandle,
     dialog: Option<Subscription>,
-    settings: Option<WeakEntity<Settings>>,
+    settings: Option<SettingsPage>,
     subscriptions: HashMap<String, Vec<Subscription>>,
 }
 
@@ -365,17 +371,27 @@ impl Shell {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| Settings::new(self.models.clone(), window, cx));
-        self.dialog = Some(cx.subscribe_in(&form, window, |_, _, _: &Done, window, cx| window.close_all_dialogs(cx)));
-        self.settings = Some(form.downgrade());
-        let focus = form.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| form_dialog(dialog, "模型设置").w(px(460.)).child(form.clone()));
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        if self.settings.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        self.leave(None, window, cx);
+        let previous_focus = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let view = cx.new(|cx| Settings::new(self.models.clone(), self.desktop.clone(), window, cx));
+        let done = cx.subscribe_in(&view, window, |this, _, _: &Done, window, cx| {
+            let Some(page) = this.settings.take() else { return };
+            if let Some(panel) = this.desktop().cloned() {
+                panel.update(cx, |panel, cx| panel.show(window, cx));
+            }
+            page.previous_focus.focus(window, cx);
+            cx.notify();
+        });
+        view.focus_handle(cx).focus(window, cx);
+        self.settings = Some(SettingsPage { view, previous_focus, _done: done });
+        cx.notify();
     }
 
-    /// 正开着的设置，自动测试用
-    pub fn settings(&self) -> Option<Entity<Settings>> {
-        self.settings.as_ref()?.upgrade()
+    pub fn settings(&self) -> Option<&Entity<Settings>> {
+        Some(&self.settings.as_ref()?.view)
     }
 
     pub fn toggle_chat(&mut self, cx: &mut Context<Self>) {
@@ -504,14 +520,23 @@ impl Render for Shell {
                 cx.listener(move |this, _: &$action, window, cx| $run(this, window, cx))
             };
         }
-        div()
+        let root = div()
             .id("shell")
             .track_focus(&self.focus)
             .size_full()
             .relative()
             .text_color(theme.foreground)
             .text_size(px(14.))
-            .on_action(on!(OpenAddress, |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            .on_action(on!(Minimize, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.minimize_window()))
+            .on_action(on!(Zoom, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.zoom_window()))
+            .on_action(on!(ToggleFullscreen, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window
+                .toggle_fullscreen()))
+            // 窗口本身是透明的，网页在下面一层；这里铺底色，给网页留洞
+            .child(HoleBackground::new(theme.background));
+        if let Some(page) = self.settings() {
+            return root.child(page.clone());
+        }
+        root.on_action(on!(OpenAddress, |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if let Some(panel) = this.web().cloned() {
                     panel.update(cx, |panel, cx| panel.open_address(window, cx));
                 }
@@ -526,12 +551,6 @@ impl Render for Shell {
             .on_action(on!(OpenHome, Self::go_home))
             .on_action(on!(OpenSettings, Self::open_settings))
             .on_action(on!(ToggleChat, |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.toggle_chat(cx)))
-            .on_action(on!(Minimize, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.minimize_window()))
-            .on_action(on!(Zoom, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.zoom_window()))
-            .on_action(on!(ToggleFullscreen, |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window
-                .toggle_fullscreen()))
-            // 窗口本身是透明的，网页在下面一层；这里铺底色，给网页留洞
-            .child(HoleBackground::new(theme.background))
             .child(
                 h_flex()
                     .size_full()

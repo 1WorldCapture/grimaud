@@ -16,6 +16,12 @@
 
 构建含 CEF 的版本需要 Node.js 20 以上。`./pack.sh` 自动安装锁定的依赖。直接运行 Cargo 前先执行 `npm ci --prefix mcp-apps --ignore-scripts`，构建脚本会将两个入口打包到 Cargo 输出目录。运行时无需 Node.js。关闭 CEF 的构建仍显示全宽主对话。
 
+## 设置
+
+点击应用栏底部的齿轮或按 `⌘,`，在当前窗口打开设置。左侧可以搜索模型服务、系统权限和键盘快捷键，按回车打开首个匹配项。切换分类会保留正在填写的模型配置。点击左上角「返回应用」或按 Esc 放弃未保存的修改，回到原来的工作台。
+
+在「模型服务」中填写 Base URL 和 API Key，连接后选择默认模型，确认是否支持看图。试用成功后自动保存并返回应用。所有应用共用这项配置。
+
 ## 对话
 
 主对话和每个应用各有一个独立的 Sewana 会话。后台通过随包的 Codex App Server 运行模型循环，工具仍由 Grimaud 执行。详见 [Codex 接入与验证](docs/codex-agent.md)。`src/agent/conversation.rs` 把文本分片、工具执行和应用卡片转为 AG-UI 事件，交给 `sewana-ui` 的 `ThreadModel` 和 `sewana-store` 的 `Thread`。工具卡片展示操作摘要和工具返回的文字。展开后可滚动查看结果，失败时显示错误原因。
@@ -58,6 +64,7 @@ cargo run --no-default-features -- --data /tmp/grimaud
 # Mac 上打包，要先有 Apple Development 证书。第一次会下载约 500MB 的 Chromium
 ./pack.sh
 node test/check.mjs dist/Grimaud.app
+node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
