@@ -18,11 +18,11 @@
 
 ## 对话
 
-主对话和每个应用各有一个独立的 Sewana 会话。后台仍由 yoagent 调用模型和工具。`src/agent/conversation.rs` 把文本分片、工具执行和应用卡片转为 AG-UI 事件，交给 `sewana-ui` 的 `ThreadModel` 和 `sewana-store` 的 `Thread`。工具卡片展示操作摘要和工具返回的文字。展开后可滚动查看结果，失败时显示错误原因。
+主对话和每个应用各有一个独立的 Sewana 会话。后台通过随包的 Codex App Server 运行模型循环，工具仍由 Grimaud 执行。详见 [Codex 接入与验证](docs/codex-agent.md)。`src/agent/conversation.rs` 把文本分片、工具执行和应用卡片转为 AG-UI 事件，交给 `sewana-ui` 的 `ThreadModel` 和 `sewana-store` 的 `Thread`。工具卡片展示操作摘要和工具返回的文字。展开后可滚动查看结果，失败时显示错误原因。
 
 `src/chat.rs` 为每个会话创建一个 `sewana_ui::ChatView`，由组件渲染欢迎页、消息列表、流式 Markdown、工具卡片和输入框。工作台提供标题栏、应用卡片、设置入口、链接检查和 macOS 输入框辅助功能。组件通过 `ChatEvent` 发起发送、停止和授权操作。授权请求可能早于模型调用，所以单独显示在输入框上方，并按请求 ID 校验回答。
 
-磁盘仍使用 `transcript.json` 保存完成的消息，用 `session.json` 保存模型上下文。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
+磁盘仍使用 `transcript.json` 保存完成的消息，用各助手的 `codex/session.json` 保存近期模型上下文。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
 
 打开旧对话时，`src/agent/tool_preview.rs` 从同一目录的 `session.json` 恢复可核对的工具返回值。用户消息必须在两边各出现一次，工具摘要和顺序一致，再按调用 ID 和工具名找返回值。缺少上下文或对应关系不明确时保留“历史”标记。打开时只在内存中恢复，随下次正常保存写入，不会重跑工具。
 
@@ -43,6 +43,8 @@ echo "$work/src"
 ```
 
 ## 开发
+
+打包时需要 Codex CLI 0.177.4。默认从 PATH 查找，也可设置 `GRIMAUD_CODEX_BIN` 指向该版本的原生可执行文件。
 
 在 `native/` 下用 rustup 运行命令，`rust-toolchain.toml` 指定 Rust 1.101.0。Sewana 0.2.0 要求 Rust 1.100 或更高版本。升级 GPUI 时同步检查应用和 `crates/gpui-web` 锁定的 `gpui-pre` 版本。
 

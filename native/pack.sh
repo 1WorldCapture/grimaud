@@ -9,6 +9,12 @@ identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/App
 [ -n "$identity" ] || { echo "没有找到 Apple Development 证书" >&2; exit 1; }
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 
+codex_bin=${GRIMAUD_CODEX_BIN:-$(command -v codex || true)}
+[ -x "$codex_bin" ] && [ "$("$codex_bin" --version)" = "codex-cli 0.177.4" ] || {
+    echo "请安装 Codex CLI 0.177.4 或用 GRIMAUD_CODEX_BIN 指定该版本的可执行文件" >&2
+    exit 1
+}
+
 npm ci --prefix mcp-apps --ignore-scripts --no-audit --no-fund
 cargo build --release --locked --bins
 fresh="$output/new"
@@ -16,6 +22,10 @@ rm -rf "$fresh"
 cargo run --release --locked --quiet --bin bundle -- "$fresh"
 # 从里到外签名
 app="$fresh/Grimaud.app"
+cp -L "$codex_bin" "$app/Contents/MacOS/codex"
+cp vendor/codex/LICENSE "$app/Contents/Resources/codex-LICENSE.txt"
+cp vendor/codex/NOTICE "$app/Contents/Resources/codex-NOTICE.txt"
+codesign --force --sign "$identity" "$app/Contents/MacOS/codex"
 for helper in "$app"/Contents/Frameworks/*.app; do codesign --force --sign "$identity" "$helper"; done
 codesign --force --sign "$identity" "$app/Contents/Frameworks/Chromium Embedded Framework.framework"
 codesign --force --sign "$identity" "$app"

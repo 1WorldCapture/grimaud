@@ -58,7 +58,7 @@ impl Settings {
         let address = saved.as_ref().map(|saved| saved.base_url.clone()).unwrap_or_default();
         let hint = if saved.is_some() { "已保存，换服务时要重新填" } else { "本机服务可以不填" };
         let base_url =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com/v1").default_value(address));
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1").default_value(address));
         let key = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(true));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型"));
         let mut subscriptions: Vec<_> = [&base_url, &key]
@@ -224,8 +224,9 @@ impl Render for Settings {
         let theme = cx.theme().clone();
         let small = |text: String| div().text_size(px(12.)).text_color(theme.muted_foreground).child(text);
         let intro = match &self.saved {
-            Some(saved) => format!("现在用的是 {}。所有应用共用这一个模型。", saved.model.name),
-            None => "填一个兼容 OpenAI 或 Anthropic 接口的服务。所有应用共用这一个模型。".into(),
+            Some(saved) if !saved.supports_codex() => "已切换到 Codex，请选择支持 Responses API 的模型并重新试用。".into(),
+            Some(saved) => format!("Codex 正在使用 {}。所有应用共用这一个模型。", saved.model.name),
+            None => "Codex 需要支持 OpenAI Responses API 的服务。所有应用共用这一个模型。".into(),
         };
         let connection = self.connection.clone();
         let known = self.chosen.as_deref().and_then(|id| self.model(id)).map(|model| model.vision.is_some());

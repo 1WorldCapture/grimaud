@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { lastText, say, startFakeModel, tool } from "../../test/e2e/fake-model.mjs";
+import { lastText, say, startFakeModel, tool } from "./responses.mjs";
 import { openApp, until } from "./lib.mjs";
 
 const sh = (file, ...args) => execFileSync(file, args, { encoding: "utf8" }).trim();
