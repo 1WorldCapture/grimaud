@@ -1,5 +1,7 @@
 //! 右侧的网页：页面本身、浮在上面的地址栏、域名提示、登录弹窗、打不开时的说明。
 
+mod preview;
+
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,6 +21,7 @@ use gpui_web::{DialogKind, Disposition, FileChooser, JsDialog, Profile, WebView,
 
 use crate::agent::Rules;
 use crate::field;
+use crate::web_session::WebSession;
 use crate::icon;
 use crate::page_fit::{Fits, MEASURE, Measured};
 use crate::policy::{host_of, is_host_allowed, parse_web_url};
@@ -54,6 +57,11 @@ impl EventEmitter<IconFound> for WebPanel {}
 pub struct WebPanel {
     name: String,
     home: String,
+    session: WebSession,
+    preloading: bool,
+    loaded: bool,
+    preview: preview::Preview,
+    capture: Option<Task<()>>,
     view: Entity<WebView>,
     rules: Rc<Rules>,
     /// 网页打开的登录弹窗，保留着才能把结果传回原来的页面
@@ -81,10 +89,17 @@ impl WebPanel {
         allowed_hosts: Vec<String>,
         profile: &Profile,
         fits: Rc<RefCell<Fits>>,
+        session: WebSession,
+        preload_width: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let view = cx.new(|cx| WebView::new(profile, &home, cx));
+        let start = session.start(&home);
+        let view = cx.new(|cx| WebView::new(profile, start, cx));
+        if let Some(width) = preload_width {
+            let zoom = fits.borrow().zoom(&host_of(start).unwrap_or_default(), width);
+            view.read(cx).preload(width, window.viewport_size().height.into(), window.scale_factor(), zoom);
+        }
         // 只让主页面去普通网页，agent 工作时只能留在允许的网站。弹窗会沿用这条规则，它们常从 about:blank 开始
         let rules = Rules::new(&home, allowed_hosts);
         view.read(cx).set_navigation_guard({
@@ -106,6 +121,11 @@ impl WebPanel {
             last_host: host_of(&home).unwrap_or_default(),
             name,
             home,
+            session,
+            preloading: preload_width.is_some(),
+            loaded: false,
+            preview: Default::default(),
+            capture: None,
             view: view.clone(),
             rules,
             popup: None,
@@ -124,6 +144,27 @@ impl WebPanel {
         };
         panel.watch(&view, window, cx);
         panel
+    }
+
+    pub fn selected(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.preloading) {
+            self.view.read(cx).finish_preload();
+        }
+        self.session.selected();
+        self.restore_preview(cx);
+        self.schedule_capture(cx);
+    }
+
+    fn schedule_capture(&mut self, cx: &mut Context<Self>) {
+        if self.preloading || !self.session.preview_enabled() {
+            return;
+        }
+        self.capture = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1000)).await;
+            if let Ok(shot) = this.update(cx, |panel, cx| panel.capture_preview(cx)) {
+                shot.await;
+            }
+        }));
     }
 
     /// 面板里正显示的网页：有弹窗时是弹窗
@@ -178,18 +219,30 @@ impl WebPanel {
             WebViewEvent::UrlChanged => {
                 self.show_address(window, cx);
                 if main {
+                    self.dismiss_preview();
+                    self.session.remember(&self.home, view.read(cx));
+                    self.schedule_capture(cx);
                     self.check_host(cx);
                     self.apply_known_fit(cx);
                     self.schedule_fit(FIT_AFTER_MOVE, cx);
                 }
             }
             WebViewEvent::LoadingChanged if main && !view.read(cx).is_loading() => {
+                self.loaded = true;
+                self.reveal_if_ready(cx);
+                self.session.remember(&self.home, view.read(cx));
+                self.schedule_capture(cx);
                 self.schedule_fit(FIT_AFTER_LOAD, cx);
                 self.find_icon(cx);
             }
+            WebViewEvent::LoadingChanged if main => self.loaded = false,
+            WebViewEvent::LoadFailed | WebViewEvent::Closed if main => self.dismiss_preview(),
             WebViewEvent::FaviconChanged if main => self.find_icon(cx),
+            WebViewEvent::NewWindow { popup, .. } if self.preloading => popup.read(cx).close(),
+            WebViewEvent::FileChooser(_) if self.preloading => view.update(cx, |view, _| view.choose_files(None)),
             WebViewEvent::NewWindow { popup, url, disposition, .. } => match disposition {
                 Disposition::Popup | Disposition::Window => {
+                    self.dismiss_preview();
                     if let Some(old) = self.popup.replace(popup.clone()) {
                         old.read(cx).close();
                     }
@@ -222,6 +275,7 @@ impl WebPanel {
                 window.push_notification(note, cx);
             }
             WebViewEvent::Crashed if main => {
+                self.dismiss_preview();
                 let now = Instant::now();
                 self.crashes.retain(|at| now - *at < Duration::from_secs(60));
                 self.crashes.push(now);
@@ -244,7 +298,7 @@ impl WebPanel {
             self.rules.note(format!("页面弹出对话框，已取消：{message}"));
         }
         let view = view.downgrade();
-        if working || dialog.kind == DialogKind::Prompt {
+        if self.preloading || working || dialog.kind == DialogKind::Prompt {
             cx.defer(move |cx| {
                 view.update(cx, |view, _| view.answer_dialog(false, None)).ok();
             });
@@ -260,6 +314,9 @@ impl WebPanel {
     }
 
     pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(command, Command::Home | Command::Reload | Command::Back | Command::Forward) {
+            self.dismiss_preview();
+        }
         let page = self.page().clone();
         match command {
             Command::Back => page.read(cx).go_back(),
@@ -310,6 +367,9 @@ impl WebPanel {
 
     /// 应用被移除时，把页面也关掉
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_preview();
+        self._subscriptions.clear();
+        self.capture = None;
         for page in self.popup.iter().chain([&self.view]) {
             page.read(cx).close();
         }
@@ -449,7 +509,7 @@ impl WebPanel {
         }
         let typing = self.typing(window, cx);
         self.reveal.set(false);
-        if typing {
+        if typing && !self.showing_preview() {
             self.page().focus_handle(cx).focus(window, cx);
         }
         self.show_address(window, cx);
@@ -687,6 +747,7 @@ impl Render for WebPanel {
                     .when_some(self.popup.clone(), |this, popup| this.child(self.popup_header(&popup, cx)))
                     .child(div().flex_1().min_h_0().child(content)),
             )
+            .when(self.showing_preview(), |this| this.child(self.preview_layer(cx)))
             .when(self.notice.is_some() && !self.reveal.is_open(), |this| this.child(self.notice_view(cx)))
             .when(self.reveal.is_open(), |this| this.child(self.bar(window, cx)))
     }

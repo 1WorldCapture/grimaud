@@ -116,12 +116,12 @@ try {
     const [width, height] = (await status()).size;
     const answer = async (at) => { await sleep(300); await app.send(`click ${width / 2} ${height / 2 + at}`); };
     const [remove, cancel] = [13, 38]; // 确认框在窗口正中，两个按钮上下排
-    await menu(d, 2);
+    await menu(d, 3);
     await answer(cancel);
     await sleep(300);
     assert.equal(await names(), "a b c d", "取消就不删");
     // 组里的第一个，没有选中
-    await menu(TOP + 22 + 4 + SLOT / 2, 2);
+    await menu(TOP + 22 + 4 + SLOT / 2, 3);
     await answer(remove);
     await until(async () => (await names()) === "a c d", "确认后删除", 3000);
     assert.equal((await status()).selected, "一个名字特别长的应用", "正开着的应用不变");

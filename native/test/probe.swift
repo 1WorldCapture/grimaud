@@ -54,6 +54,11 @@ case "launch":
         usleep(3000)
     }
     fail("30 秒内没有出现窗口")
+case "hidden":
+    guard let pid = pid_t(arguments[1]), let app = NSRunningApplication(processIdentifier: pid) else {
+        fail("找不到测试进程")
+    }
+    print(app.isHidden ? "true" : "false")
 case "usage":
     var timebase = mach_timebase_info_data_t()
     mach_timebase_info(&timebase)

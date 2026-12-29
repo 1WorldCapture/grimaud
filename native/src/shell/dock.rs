@@ -138,8 +138,8 @@ impl Shell {
     }
 
     /// 启动时给还没有图标的网页应用补上，一次取一个。取不到的下次启动再试
-    pub(super) fn fetch_missing_icons(&mut self, cx: &mut Context<Self>) {
-        let apps = self.store.apps().iter().filter(|app| !self.icons.contains_key(&app.id));
+    pub(super) fn fetch_missing_icons(&mut self, preloading: &[String], cx: &mut Context<Self>) {
+        let apps = self.store.apps().iter().filter(|app| !self.icons.contains_key(&app.id) && !preloading.contains(&app.id));
         let missing: Vec<_> = apps
             .filter_map(|app| match &app.surface {
                 Surface::Web { url, .. } => Some((app.id.clone(), url.clone())),
@@ -150,7 +150,7 @@ impl Shell {
             for (id, url) in missing {
                 let icon = this.update(cx, |this, cx| {
                     // 等的时候可能已经打开过或者移除了
-                    let wanted = this.store.get(&id).is_some() && !this.icons.contains_key(&id);
+                    let wanted = this.store.get(&id).is_some() && !this.panels.contains_key(&id) && !this.icons.contains_key(&id);
                     wanted.then(|| this.fetch_icon(url, cx))
                 });
                 let icon = match icon {
@@ -312,6 +312,22 @@ impl Shell {
             .tooltip(tip(name.to_string(), cx.weak_entity()))
     }
 
+    fn preview_enabled(&self, id: &str, cx: &App) -> Option<bool> {
+        let Surface::Web { url, .. } = &self.store.get(id)?.surface else { return None };
+        if let Some(Panel::Web(panel)) = self.panels.get(id) {
+            return Some(panel.read(cx).preview_enabled());
+        }
+        Some(crate::web_session::WebSession::open(self.store.app_dir(id), url).preview_enabled())
+    }
+
+    fn toggle_preview(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Panel::Web(panel)) = self.panels.get(id) {
+            panel.update(cx, |panel, cx| panel.toggle_preview(cx));
+        } else if let Some(Surface::Web { url, .. }) = self.store.get(id).map(|app| &app.surface) {
+            crate::web_session::WebSession::open(self.store.app_dir(id), url).toggle_preview();
+        }
+    }
+
     fn app_slot(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app = self.store.get(id)?;
         let tile = app_tile(&app.name, self.icons.get(id).cloned(), ICON);
@@ -321,7 +337,11 @@ impl Shell {
         let (shell, id) = (cx.weak_entity(), id.to_string());
         let menu = slot.context_menu(move |menu, _, cx| {
             track_menu(&shell, cx);
+            let preview = shell.read_with(cx, |shell, cx| shell.preview_enabled(&id, cx)).ok().flatten();
             menu.item(menu_item("打开", &shell, &id, |shell, id, window, cx| shell.select(id, window, cx)))
+                .when_some(preview, |menu, enabled| {
+                    menu.item(menu_item("保存页面快照", &shell, &id, Shell::toggle_preview).checked(enabled))
+                })
                 .separator()
                 .item(menu_item("删除", &shell, &id, |shell, id, window, cx| shell.confirm_remove(id, window, cx)))
         });

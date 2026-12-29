@@ -244,6 +244,37 @@ impl WebView {
         cx.background_spawn(async move { rx.await.ok().flatten() })
     }
 
+    /// A preloaded document can finish before it has a visible frame.
+    pub fn has_frame(&self) -> bool {
+        self.page.borrow().presenter.as_ref().is_some_and(|p| p.has_content())
+    }
+
+    /// Only persist a successful navigation that can be replayed as a GET.
+    pub fn can_restore(&self) -> bool {
+        !self.is_loading() && self.failure().is_none()
+            && self.host().and_then(|host| host.visible_navigation_entry()).is_some_and(|entry| {
+                entry.is_valid() != 0 && entry.has_post_data() == 0 && entry.http_status_code() < 400
+            })
+    }
+
+    /// Set geometry before the asynchronous browser creation finishes.
+    pub fn preload(&self, width: f32, height: f32, scale: f32, zoom: f32) {
+        let mut page = self.page.borrow_mut();
+        page.preloading = true;
+        page.offscreen = true;
+        page.geometry.width = width;
+        page.geometry.height = height;
+        page.geometry.scale = scale;
+        page.geometry.zoom = zoom;
+    }
+
+    pub fn finish_preload(&self) {
+        self.page.borrow_mut().preloading = false;
+        if let Some(host) = self.host() {
+            host.set_audio_muted(0);
+        }
+    }
+
     pub fn is_loading(&self) -> bool {
         self.page.borrow().loading
     }

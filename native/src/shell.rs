@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _, dialog::Dialog, h_flex, notification::Notification,
@@ -119,7 +120,9 @@ impl Shell {
         for id in shell.store.apps().iter().map(|app| app.id.clone()).collect::<Vec<_>>() {
             shell.load_icon(&id);
         }
-        shell.fetch_missing_icons(cx);
+        let recent = crate::web_session::recent(&shell.store);
+        shell.fetch_missing_icons(&recent, cx);
+        shell.preload(recent, window, cx);
         // 菜单的动作从焦点往上找，所以一开始就要有焦点
         shell.go_home(window, cx);
         shell
@@ -181,22 +184,52 @@ impl Shell {
         }
     }
 
-    fn create_panel(&self, app: &AppConfig, window: &mut Window, cx: &mut Context<Self>) -> (Panel, Stage) {
+    fn preload(&self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            for id in ids {
+                // Give the window its first frame and stagger renderer startup.
+                cx.background_executor().timer(Duration::from_millis(350)).await;
+                let result = this.update_in(cx, |this, window, cx| {
+                    let Some(app) = this.store.get(&id).cloned() else { return };
+                    if matches!(app.surface, Surface::Web { .. }) {
+                        this.ensure_panel(&app, true, window, cx);
+                    }
+                });
+                if result.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn ensure_panel(&mut self, app: &AppConfig, preload: bool, window: &mut Window, cx: &mut Context<Self>) -> Panel {
+        if let Some(panel) = self.panels.get(&app.id) {
+            return panel.clone();
+        }
         let name = app.name.clone();
-        match app.surface.clone() {
+        let panel = match app.surface.clone() {
             Surface::Web { url, allowed_hosts } => {
-                let (profile, fits) = (self.profile.clone(), self.fits.clone());
-                let panel = cx.new(|cx| WebPanel::new(name, url, allowed_hosts, &profile, fits, window, cx));
-                let stage = Stage::Web { view: panel.read(cx).view().clone(), rules: panel.read(cx).rules().clone() };
-                (Panel::Web(panel), stage)
+                let session = crate::web_session::WebSession::open(self.store.app_dir(&app.id), &url);
+                let layout = self.store.layout;
+                let width = f32::from(window.viewport_size().width);
+                let chat = if layout.chat_collapsed { 0. } else { layout.chat_width(width) };
+                let preload_width = preload.then_some(width - DOCK_WIDTH - chat);
+                let panel = cx.new(|cx| {
+                    WebPanel::new(name, url, allowed_hosts, &self.profile, self.fits.clone(), session, preload_width, window, cx)
+                });
+                let id = app.id.clone();
+                let icon = cx.subscribe(&panel, move |this, _, IconFound(png), cx| this.set_icon(&id, png, cx));
+                self.subscriptions.insert(app.id.clone(), vec![icon]);
+                Panel::Web(panel)
             }
             Surface::Desktop(target) => {
                 let desktop = self.desktop.clone();
-                let panel = cx.new(|cx| DesktopPanel::new(&app.id, name, target, desktop, window, cx));
-                let stage = Stage::Desktop(panel.read(cx).session().clone());
-                (Panel::Desktop(panel), stage)
+                Panel::Desktop(cx.new(|cx| DesktopPanel::new(&app.id, name, target, desktop, window, cx)))
             }
-        }
+        };
+        self.panels.insert(app.id.clone(), panel.clone());
+        panel
     }
 
     /// 应用面板的左边缘
@@ -208,7 +241,12 @@ impl Shell {
     /// 切走之前收好现在的面板
     fn leave(&mut self, next: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         match self.panel().cloned() {
-            Some(Panel::Web(panel)) => panel.update(cx, |panel, cx| panel.hide_bar(window, cx)),
+            Some(Panel::Web(panel)) => panel.update(cx, |panel, cx| {
+                panel.hide_bar(window, cx);
+                if self.selected.as_deref() != next {
+                    panel.capture_preview(cx).detach();
+                }
+            }),
             Some(Panel::Desktop(panel)) if self.selected.as_deref() != next => panel.update(cx, |panel, _| panel.hide()),
             _ => {}
         }
@@ -228,11 +266,17 @@ impl Shell {
     pub fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(app) = self.store.get(id).cloned() else { return };
         self.leave(Some(id), window, cx);
-        if !self.panels.contains_key(id) {
-            let (panel, stage) = self.create_panel(&app, window, cx);
+        if !self.chats.contains_key(id) {
+            let panel = self.ensure_panel(&app, false, window, cx);
+            let stage = match &panel {
+                Panel::Web(panel) => Stage::Web { view: panel.read(cx).view().clone(), rules: panel.read(cx).rules().clone() },
+                Panel::Desktop(panel) => Stage::Desktop(panel.read(cx).session().clone()),
+            };
             let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), stage, cx) {
                 Ok(agent) => cx.new(|_| agent),
                 Err(error) => {
+                    self.panels.remove(id);
+                    self.subscriptions.remove(id);
                     close(&panel, cx);
                     return self.report("没能打开这个应用", error, window, cx);
                 }
@@ -261,16 +305,13 @@ impl Shell {
             });
             // 应用栏上要显示谁在工作、谁在等回答
             let on_change = cx.observe(&agent, |_, _, cx| cx.notify());
-            let mut subscriptions = vec![on_chat, on_agent, on_change];
-            if let Panel::Web(panel) = &panel {
-                let id = id.to_string();
-                subscriptions.push(cx.subscribe(panel, move |this, _, IconFound(png), cx| this.set_icon(&id, png, cx)));
-            }
-            self.panels.insert(id.into(), panel);
+            self.subscriptions.entry(id.into()).or_default().extend([on_chat, on_agent, on_change]);
             self.chats.insert(id.into(), chat);
-            self.subscriptions.insert(id.into(), subscriptions);
         }
         self.selected = Some(id.into());
+        if let Some(panel) = self.web().cloned() {
+            panel.update(cx, |panel, cx| panel.selected(cx));
+        }
         if let Some(panel) = self.desktop().cloned() {
             panel.update(cx, |panel, cx| panel.show(window, cx));
         }
