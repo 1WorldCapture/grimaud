@@ -1,7 +1,7 @@
 // 主对话：一打开就在，用一句话添加网页和 Mac 软件。模型是本机假的。不需要网页，Linux 上也能跑大部分。
 // 用法：node test/home.mjs <Grimaud.app 或编译出的程序>
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { lastText, say, startFakeModel, tool } from "./responses.mjs";
@@ -33,8 +33,10 @@ try {
   await until(async () => !(await status()).settings, "保存设置");
   console.log("✓ 一打开是主对话，没设置模型时说清楚");
 
+  await writeFile(join(data, "bots", "main", "AGENT.md"), "只在主对话加载");
   model.play([
     (body) => {
+      assert.match(JSON.stringify(body.input[0]), /只在主对话加载/);
       const names = body.tools.map((item) => item.name).filter((name) => !name.startsWith("memory_") && name !== "message_user");
       assert.deepEqual(names, ["list_apps", "add_web_app", "find_mac_apps", "add_mac_app"], "只有添加应用用的工具");
       assert.match(JSON.stringify(body.input[0]), /# 添加应用/, "带上了添加应用的技能");
@@ -127,6 +129,7 @@ try {
   }
 
   await app.quit();
+  assert.deepEqual(JSON.parse(await readFile(join(data, "bots", "main", "transcript.json"), "utf8")), s.transcript);
   if (onMac) await rm(iconFile(s.apps.at(-1).id));
   app = await openApp(bundle, { data, background: true });
   s = await status();

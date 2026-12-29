@@ -19,7 +19,9 @@ async function visit(bundle, keychain, prepare) {
   const from = site.seen.length;
   const app = await openApp(bundle, { data, background: true, keychain });
   try {
-    await prepare?.(app);
+    // Login URLs are intentionally excluded from automatic page restoration.
+    if (prepare) await prepare(app);
+    else await app.send("select 0");
     const request = await until(() => site.seen.slice(from).find(({ path }) => path === "/home"), "打开网页", 180_000);
     await sleep(1500);
     return request.cookies;

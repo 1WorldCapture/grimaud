@@ -1,4 +1,4 @@
-//! agent 的记忆和技能。只能读写这个应用自己的记忆目录，碰不到电脑上的其他文件。
+//! Expose only notes and skills within the current bot workspace.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -27,7 +27,9 @@ pub fn run(root: &Path, name: &str, args: &Value) -> Result<String, String> {
     let failed = |error: std::io::Error| format!("记忆文件读写失败：{error}");
     if name == "memory_list" {
         let mut files = vec![];
-        list(root, root, &mut files).map_err(failed)?;
+        let notes = root.join("memory");
+        list(&notes, &notes, &mut files).map_err(failed)?;
+        list(root, &root.join("skills"), &mut files).map_err(failed)?;
         files.sort();
         return Ok(if files.is_empty() { "（还没有记忆）".into() } else { files.join("\n") });
     }
@@ -58,26 +60,38 @@ pub fn run(root: &Path, name: &str, args: &Value) -> Result<String, String> {
     }
 }
 
-/// 只认目录里面的 .md 文件。只允许普通的路径片段，".." 和绝对路径都不行
+// Keep the tool interface stable without exposing AGENT.md or the session files.
 fn locate(root: &Path, path: &str) -> Result<PathBuf, String> {
     let relative = Path::new(path);
     let plain = relative.components().all(|part| matches!(part, Component::Normal(_)));
     if !plain || relative.extension().is_none_or(|extension| extension != "md") {
         return Err("只能用记忆目录里的 .md 文件，例如 notes.md 或 skills/发邮件.md".into());
     }
-    Ok(root.join(relative))
+    let mut file = if relative.starts_with("skills") { root.to_owned() } else { root.join("memory") };
+    if file.is_symlink() {
+        return Err("不能访问符号链接".into());
+    }
+    for component in relative {
+        file.push(component);
+        if file.is_symlink() {
+            return Err("不能访问符号链接".into());
+        }
+    }
+    Ok(file)
 }
 
 fn list(root: &Path, dir: &Path, files: &mut Vec<String>) -> std::io::Result<()> {
-    if !dir.exists() {
+    if dir.is_symlink() || !dir.exists() {
         return Ok(());
     }
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             list(root, &entry.path(), files)?;
-        } else if let Ok(path) = entry.path().strip_prefix(root) {
-            files.push(path.to_string_lossy().into_owned());
+        } else if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|ext| ext == "md") {
+            if let Ok(path) = entry.path().strip_prefix(root) {
+                files.push(path.to_string_lossy().into_owned());
+            }
         }
     }
     Ok(())
@@ -90,13 +104,24 @@ mod tests {
     #[test]
     fn stays_inside_its_own_folder() {
         let outer = std::env::temp_dir().join(format!("grimaud-{}", uuid::Uuid::new_v4()));
-        let root = outer.join("memory");
+        let root = outer.join("bot");
         std::fs::create_dir_all(&outer).unwrap();
         std::fs::write(outer.join("secret.md"), "机密").unwrap();
         assert!(run(&root, "memory_list", &json!({})).unwrap().contains("还没有"));
         run(&root, "memory_write", &json!({ "path": "skills/发邮件.md", "content": "先登录" })).unwrap();
         assert_eq!(run(&root, "memory_list", &json!({})).unwrap(), "skills/发邮件.md");
         assert_eq!(run(&root, "memory_read", &json!({ "path": "skills/发邮件.md" })).unwrap(), "先登录");
+        assert!(root.join("skills/发邮件.md").is_file());
+        run(&root, "memory_write", &json!({ "path": "notes.md", "content": "偏好" })).unwrap();
+        assert!(root.join("memory/notes.md").is_file());
+        std::fs::write(root.join("AGENT.md"), "指令").unwrap();
+        assert!(run(&root, "memory_read", &json!({ "path": "AGENT.md" })).is_err());
+        assert_eq!(run(&root, "memory_list", &json!({})).unwrap(), "notes.md\nskills/发邮件.md");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outer, root.join("skills/link")).unwrap();
+            assert!(run(&root, "memory_read", &json!({ "path": "skills/link/secret.md" })).is_err());
+        }
         let absolute = outer.join("secret.md");
         for path in ["../secret.md", absolute.to_str().unwrap(), "skills/../../secret.md", "a.sh", "."] {
             let error = run(&root, "memory_read", &json!({ "path": path })).unwrap_err();

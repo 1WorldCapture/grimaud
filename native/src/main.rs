@@ -114,7 +114,12 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
     let testing = options.data.is_some();
     let data = options.data.unwrap_or_else(default_data_dir);
     std::fs::create_dir_all(&data)?;
-    let store = store::Store::open(&data)?;
+    let store = if testing {
+        store::Store::open(&data)?
+    } else {
+        let bots = std::env::home_dir().expect("找不到用户目录").join(".grimaude/bots");
+        store::Store::open_with_bots(&data, bots)?
+    };
     let keys = if testing && !options.keychain { Keys::memory() } else { Keys::Keychain };
     let models = Models::open(data.join("model.json"), keys)?;
     let home = agent::load_transcript(&store.home_dir())?;

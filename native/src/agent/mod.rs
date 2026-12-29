@@ -1,6 +1,7 @@
 //! Each assistant owns an isolated Codex conversation and a main-thread tool dispatcher.
 
 mod ax_tree;
+mod bot;
 mod bridge;
 mod codex;
 mod conversation;
@@ -10,11 +11,12 @@ mod memory;
 pub mod models;
 mod page;
 mod prompt;
+mod runtime;
 mod tool_preview;
 mod tools;
 pub mod window;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use self::bot::Bot;
 use self::models::{Models, RUNTIME};
 use self::page::PageDriver;
 pub use self::page::Rules;
@@ -35,7 +38,7 @@ use self::window::WindowSession;
 use crate::desktop::Permissions;
 use crate::policy::host_of;
 use crate::shell::Shell;
-use crate::store::{App as AppConfig, read_json, write_json};
+use crate::store::{App as AppConfig, Store, Surface, read_json, write_json};
 
 const MAX_STEPS: usize = 80;
 const DENIED: &str = "用户没有允许访问这个网站，请不要重试";
@@ -95,9 +98,7 @@ struct Run {
 }
 
 pub struct Agent {
-    /// 主对话的 agent 没有对应的应用
-    app: Option<AppConfig>,
-    dir: PathBuf,
+    bot: Bot,
     models: Rc<Models>,
     stage: Stage,
     /// 用户允许 agent 操作这个桌面软件，退出 Grimaud 前有效
@@ -116,27 +117,27 @@ impl Drop for Run {
 impl EventEmitter<Event> for Agent {}
 
 impl Agent {
-    pub fn open(app: AppConfig, dir: PathBuf, models: Rc<Models>, stage: Stage, cx: &mut App) -> Result<Self> {
-        let transcript = load_transcript(&dir)?;
-        Ok(Self::new(Some(app), dir, models, stage, transcript, cx))
+    pub fn open(app: AppConfig, store: &Store, models: Rc<Models>, stage: Stage, cx: &mut App) -> Result<Self> {
+        ensure!(
+            matches!((&app.surface, &stage), (Surface::Web { .. }, Stage::Web { .. }) | (Surface::Desktop(_), Stage::Desktop(_))),
+            "助手与应用界面不匹配"
+        );
+        let bot = Bot::application(store, app);
+        let transcript = load_transcript(&bot.workspace)?;
+        Ok(Self::new(bot, models, stage, transcript, cx))
     }
 
-    /// 主对话的 agent
-    pub fn home(dir: PathBuf, models: Rc<Models>, shell: WeakEntity<Shell>, transcript: Vec<Item>, cx: &mut App) -> Self {
-        Self::new(None, dir, models, Stage::Home(shell), transcript, cx)
+    pub fn home(store: &Store, models: Rc<Models>, shell: WeakEntity<Shell>, transcript: Vec<Item>, cx: &mut App) -> Self {
+        Self::new(Bot::main(store), models, Stage::Home(shell), transcript, cx)
     }
 
-    fn new(app: Option<AppConfig>, dir: PathBuf, models: Rc<Models>, stage: Stage, transcript: Vec<Item>, cx: &mut App) -> Self {
+    fn new(bot: Bot, models: Rc<Models>, stage: Stage, transcript: Vec<Item>, cx: &mut App) -> Self {
         let conversation = conversation::Conversation::new(transcript, cx);
-        Self { app, dir, models, stage, approved: false, conversation, run: None, ask: None }
-    }
-
-    fn name(&self) -> String {
-        self.app.as_ref().map(|app| app.name.clone()).unwrap_or_default()
+        Self { bot, models, stage, approved: false, conversation, run: None, ask: None }
     }
 
     pub fn has_model(&self) -> bool {
-        self.models.configured(self.app.as_ref().map_or(models::HOME, |a| &a.id))
+        self.models.configured(self.bot.model_target())
     }
 
     pub fn transcript(&self, cx: &App) -> Vec<Item> {
@@ -172,12 +173,9 @@ impl Agent {
     /// 清空对话，但保留记忆和技能。
     pub fn reset(&mut self, cx: &mut Context<Self>) -> Result<()> {
         ensure!(!self.is_running(), "请先停止当前任务");
-        let codex = self.dir.join("codex");
-        if codex.exists() {
-            std::fs::remove_dir_all(codex)?;
-        }
+        runtime::reset(&self.bot.workspace)?;
         for name in ["transcript.json", "session.json"] {
-            let path = self.dir.join(name);
+            let path = self.bot.workspace.join(name);
             if path.exists() {
                 std::fs::remove_file(path)?;
             }
@@ -192,7 +190,7 @@ impl Agent {
     }
 
     fn save(&self, cx: &App) {
-        if let Err(error) = write_json(&self.dir.join("transcript.json"), &self.transcript(cx)) {
+        if let Err(error) = write_json(&self.bot.workspace.join("transcript.json"), &self.transcript(cx)) {
             tracing::warn!("没能保存对话：{error:#}");
         }
     }
@@ -238,39 +236,22 @@ impl Agent {
     }
 
     async fn work(this: &WeakEntity<Self>, text: String, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
-        let (ready, dir, app, stage) = this.read_with(cx, |this, _| {
-            (this.models.ready(this.app.as_ref().map_or(models::HOME, |a| &a.id)), this.dir.clone(), this.app.clone(), this.stage.clone())
+        let (ready, bot, stage) = this.read_with(cx, |this, _| {
+            (this.models.ready(this.bot.model_target()), this.bot.clone(), this.stage.clone())
         })?;
         let ready = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             ready = ready => ready?,
         };
         let vision = ready.model.vision.unwrap_or(false);
-
-        let (calls, incoming) = async_channel::unbounded();
-        let definitions = match &stage {
-            Stage::Web { .. } => page::definitions(),
-            Stage::Desktop(window) => {
-                Self::begin(this, window, cancel, cx).await?;
-                window::definitions()
-            }
-            Stage::Home(_) => home::definitions(),
+        let context = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            result = RUNTIME.spawn_blocking(move || bot.context(vision)) => result??,
         };
-        let tools = definitions
-            .into_iter()
-            .chain(memory::definitions())
-            .filter(|def| vision || !def.needs_vision)
-            .collect();
-        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let request = codex::Request {
-            ready,
-            tools,
-            calls,
-            events,
-            prompt: prompt::system_prompt(app.as_ref(), vision),
-            text,
-            cancel: cancel.clone(),
-        };
+        if let Stage::Desktop(window) = &stage {
+            Self::begin(this, window, cancel, cx).await?;
+        }
+        let runtime::Turn { calls, mut updates, worker } = runtime::start(context, ready, text, cancel.clone());
         let hands = cx.spawn({
             let this = this.clone();
             let cancel = cancel.clone();
@@ -278,17 +259,16 @@ impl Agent {
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {}
-                    _ = handle_calls(this, stage, vision, incoming, cx) => {}
+                    _ = handle_calls(this, stage, vision, calls, cx) => {}
                 }
             }
         });
-        let worker = RUNTIME.spawn(async move { request.run(&dir.join("codex")).await });
         let mut buffer = Vec::new();
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                n = received.recv_many(&mut buffer, 128) => if n == 0 { break },
+                n = updates.recv_many(&mut buffer, 128) => if n == 0 { break },
             }
             this.update(cx, |this, cx| this.conversation.receive(buffer.drain(..), cx))?;
         }
@@ -310,7 +290,7 @@ impl Agent {
     /// 面板里显示的窗口就是用户要处理的那个，别的窗口要再问
     async fn begin(this: &WeakEntity<Self>, window: &WindowSession, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
         ensure!(Permissions::current().ready(), "请先在右侧面板完成系统授权");
-        let name = this.read_with(cx, |this, _| this.name())?;
+        let name = this.read_with(cx, |this, _| this.bot.name().to_owned())?;
         let (this, cx) = (this.clone(), cx.clone());
         let confirm = Rc::new(move |target: crate::desktop::DesktopWindow| {
             let (this, mut cx) = (this.clone(), cx.clone());
@@ -327,7 +307,7 @@ impl Agent {
 
     /// 操作桌面软件前要用户点头，每次打开 Grimaud 问一次
     async fn ensure_approved(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<(), String> {
-        let state = this.read_with(cx, |this, _| (this.approved, this.name()));
+        let state = this.read_with(cx, |this, _| (this.approved, this.bot.name().to_owned()));
         let (approved, name) = state.map_err(|_| NOT_APPROVED.to_string())?;
         if approved {
             return Ok(());
@@ -345,7 +325,7 @@ impl Agent {
         let Some(host) = host_of(url) else { return Err(DENIED.into()) };
         let Ok((allowed, name)) = this.read_with(cx, |this, _| {
             let allowed = matches!(&this.stage, Stage::Web { rules, .. } if rules.is_allowed(&host));
-            (allowed, this.name())
+            (allowed, this.bot.name().to_owned())
         }) else {
             return Err(DENIED.into());
         };
@@ -400,7 +380,7 @@ impl Drop for PageHands {
 }
 
 async fn handle_calls(this: WeakEntity<Agent>, stage: Stage, vision: bool, calls: Receiver<Call>, cx: &mut AsyncApp) {
-    let Ok(memory) = this.read_with(cx, |this, _| this.dir.join("memory")) else { return };
+    let Ok(workspace) = this.read_with(cx, |this, _| this.bot.workspace.clone()) else { return };
     let mut hands = match stage {
         Stage::Web { view, rules } => Hands::Web(PageHands { driver: PageDriver::new(view, rules), cx: cx.clone() }),
         Stage::Desktop(window) => Hands::Desktop(window),
@@ -408,7 +388,7 @@ async fn handle_calls(this: WeakEntity<Agent>, stage: Stage, vision: bool, calls
     };
     while let Ok(call) = calls.recv().await {
         let result = if call.name.starts_with("memory_") {
-            memory::run(&memory, call.name, &call.args).map(Into::into)
+            memory::run(&workspace, call.name, &call.args).map(Into::into)
         } else if call.name == "wait" {
             rest(&call.args, cx).await
         } else {

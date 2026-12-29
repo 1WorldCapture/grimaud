@@ -18,16 +18,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::MAX_STEPS;
 use super::models::Ready;
+use super::runtime::Update;
 use super::tool_preview::{self, Content};
 use super::tools::{Call, ToolDef};
 use crate::store::{read_json, write_json};
-
-pub(super) enum Update {
-    Delta(String),
-    Text(String),
-    Start(String, &'static str, Value),
-    Result(String, String),
-}
 
 pub(super) struct Request {
     pub ready: Ready,
