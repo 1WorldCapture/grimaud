@@ -52,6 +52,17 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
     };
     match command {
         "status" => return window.update(cx, |_, window, cx| status(shell.read(cx), window, cx)).map_err(fail),
+        "dashboard" => {
+            let view = cx.update(|cx| shell.read(cx).dashboard().map(|d| d.read(cx).view.clone())).ok_or("请先回到首页")?;
+            let snapshot = r#"new Promise(resolve => {
+                const {port1, port2} = new MessageChannel();
+                const done = value => { port1.close(); resolve(value); };
+                port1.onmessage = event => done(event.data);
+                setTimeout(() => done(null), 500);
+                document.querySelector("iframe")?.contentWindow.postMessage("inspect-dashboard", "*", [port2]);
+            })"#;
+            return cx.update(|cx| view.read(cx).evaluate(snapshot, cx)).await;
+        }
         "eval" => {
             let task = window
                 .update(cx, |_, _, cx| shell.read(cx).web().map(|panel| panel.read(cx).page().read(cx).evaluate(rest, cx)))

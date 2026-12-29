@@ -133,6 +133,7 @@ impl Shell {
             chat.update(cx, |chat, cx| chat.set_icon(icon.clone(), cx));
         }
         self.icons.insert(id.into(), icon);
+        self.refresh_dashboard(cx);
         cx.notify();
     }
 
@@ -407,7 +408,7 @@ impl Shell {
             .collect();
         let logo = div().size(px(ICON)).flex_shrink_0().child(img("logo.png").size_full());
         let home = self
-            .labeled(HOME, "主对话", logo, &[HOME.into()], self.selected.is_none(), cx)
+            .labeled(HOME, "首页", logo, &[HOME.into()], self.selected.is_none(), cx)
             .relative()
             .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx)));
         // 拖到下面的空白处就是放到最后

@@ -688,21 +688,25 @@ impl Render for WebPanel {
             .on_mouse_exit(cx.listener(|this, _, _, _| this.pointer_left_window = true))
             .child(self.measure(cx))
             .child(
-                v_flex()
-                    .size_full()
-                    .key_context(PAGE_CONTEXT)
-                    .on_action(on_page(&page, |page, _: &input::Copy, cx| page.copy(cx)))
-                    .on_action(on_page(&page, |page, _: &input::Cut, cx| page.cut(cx)))
-                    .on_action(on_page(&page, |page, _: &input::Paste, cx| page.paste_from_clipboard(cx)))
-                    .on_action(on_page(&page, |page, _: &input::SelectAll, _| page.select_all()))
-                    .on_action(on_page(&page, |page, _: &input::Undo, _| page.undo()))
-                    .on_action(on_page(&page, |page, _: &input::Redo, _| page.redo()))
+                page_container(&page)
                     .when_some(self.popup.clone(), |this, popup| this.child(self.popup_header(&popup, cx)))
                     .child(div().flex_1().min_h_0().child(content)),
             )
             .when(self.notice.is_some() && !self.reveal.is_open(), |this| this.child(self.notice_view(cx)))
             .when(self.reveal.is_open(), |this| this.child(self.bar(window, cx)))
     }
+}
+
+pub fn page_container(page: &Entity<WebView>) -> Div {
+    v_flex()
+        .size_full()
+        .key_context(PAGE_CONTEXT)
+        .on_action(on_page(page, |page, _: &input::Copy, cx| page.copy(cx)))
+        .on_action(on_page(page, |page, _: &input::Cut, cx| page.cut(cx)))
+        .on_action(on_page(page, |page, _: &input::Paste, cx| page.paste_from_clipboard(cx)))
+        .on_action(on_page(page, |page, _: &input::SelectAll, _| page.select_all()))
+        .on_action(on_page(page, |page, _: &input::Undo, _| page.undo()))
+        .on_action(on_page(page, |page, _: &input::Redo, _| page.redo()))
 }
 
 fn on_page<A: Action>(

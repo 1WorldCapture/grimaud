@@ -45,6 +45,9 @@ try {
   let s = await talk("添加 GitHub");
   assert.deepEqual(s.apps.map(({ name, url }) => [name, url]), [["GitHub", "http://127.0.0.1:9/a"]]);
   assert.deepEqual([cards(s), s.selected, last(s).text], [[s.apps[0].id], null, "加好了。"], "留在主对话，有打开的卡片");
+  if (s.chromium !== "(not built in)") {
+    await until(async () => (await app.send("dashboard"))?.names.join() === "GitHub", "主对话添加后首页自动更新");
+  }
   console.log("✓ 一句话添加网页");
 
   model.play([

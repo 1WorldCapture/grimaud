@@ -17,6 +17,7 @@ use gpui_web::{HoleBackground, Profile};
 use crate::agent::models::Models;
 use crate::agent::{self, Agent, Item, Stage};
 use crate::chat::{Chat, ChatEvent};
+use crate::dashboard::Dashboard;
 use crate::desktop::Desktop;
 use crate::dock::Place;
 use crate::desktop_panel::DesktopPanel;
@@ -53,6 +54,7 @@ pub struct Shell {
     fits: Rc<RefCell<Fits>>,
     /// 主对话，用来添加应用
     home: Entity<Chat>,
+    dashboard: Option<Entity<Dashboard>>,
     /// 没有选中应用时显示主对话
     selected: Option<String>,
     chats: HashMap<String, Entity<Chat>>,
@@ -86,6 +88,7 @@ impl Shell {
         let on_agent = cx.observe(&agent, |_, _, cx| cx.notify());
         let home = cx.new(|cx| Chat::home(this, agent, window, cx));
         let fits = Rc::new(RefCell::new(Fits::open(store.root())));
+        let dashboard = Dashboard::create(store.root(), window, cx);
         let mut shell = Self {
             store,
             models,
@@ -93,6 +96,7 @@ impl Shell {
             profile: Profile::default_profile(),
             fits,
             home,
+            dashboard,
             selected: None,
             chats: HashMap::new(),
             panels: HashMap::new(),
@@ -127,6 +131,16 @@ impl Shell {
         match &self.selected {
             Some(id) => self.chats.get(id),
             None => Some(&self.home),
+        }
+    }
+
+    pub fn dashboard(&self) -> Option<&Entity<Dashboard>> {
+        self.dashboard.as_ref().filter(|_| self.selected.is_none())
+    }
+
+    fn refresh_dashboard(&self, cx: &App) {
+        if let Some(dashboard) = self.dashboard() {
+            dashboard.read(cx).refresh(cx);
         }
     }
 
@@ -182,7 +196,7 @@ impl Shell {
     /// 应用面板的左边缘
     pub fn panel_left(&self, window: &Window) -> f32 {
         let layout = self.store.layout;
-        DOCK_WIDTH + if layout.chat_collapsed { 0. } else { layout.chat_width(window.viewport_size().width.into()) }
+        DOCK_WIDTH + if self.selected.is_some() && layout.chat_collapsed { 0. } else { layout.chat_width(window.viewport_size().width.into()) }
     }
 
     /// 切走之前收好现在的面板
@@ -197,7 +211,9 @@ impl Shell {
     /// 回到主对话，直接就能打字
     pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(None, window, cx);
-        self.selected = None;
+        if self.selected.take().is_some() {
+            self.refresh_dashboard(cx);
+        }
         let composer = self.home.read(cx).view().focus_handle(cx);
         composer.focus(window, cx);
         cx.notify();
@@ -271,13 +287,17 @@ impl Shell {
         let app = self.store.add_web(url, name)?;
         if let Some(png) = icon {
             self.set_icon(&app.id, &png, cx);
+        } else {
+            self.refresh_dashboard(cx);
         }
         Ok(app)
     }
 
     pub fn add_desktop(&mut self, name: &str, target: DesktopApp, cx: &mut Context<Self>) -> anyhow::Result<AppConfig> {
         cx.notify();
-        self.store.add_desktop(name, target)
+        let app = self.store.add_desktop(name, target)?;
+        self.refresh_dashboard(cx);
+        Ok(app)
     }
 
     /// 从主对话的卡片打开刚添加的应用
@@ -327,6 +347,7 @@ impl Shell {
         self.chats.remove(id);
         self.icons.remove(id);
         self.subscriptions.remove(id);
+        self.refresh_dashboard(cx);
         if self.selected.as_deref() == Some(id) {
             match self.store.dock().first_app().map(str::to_string) {
                 Some(next) => {
@@ -358,7 +379,7 @@ impl Shell {
     }
 
     pub fn toggle_chat(&mut self, cx: &mut Context<Self>) {
-        // 主对话占满窗口，没有可收起的
+        // Keep the home composer accessible even when the app chat is collapsed.
         if self.selected.is_none() {
             return;
         }
@@ -476,6 +497,7 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         let chat_width = self.store.layout.chat_width(window.viewport_size().width.into());
         let layout = self.store.layout;
+        let split = self.dashboard().is_some() || (self.selected.is_some() && !layout.chat_collapsed);
         let command = |command: Command| move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.run(command, window, cx);
         macro_rules! on {
             ($action:ty, $run:expr) => {
@@ -515,7 +537,7 @@ impl Render for Shell {
                     .size_full()
                     .items_start()
                     .child(self.dock(cx))
-                    .when_some(self.chat().filter(|_| self.selected.is_some() && !layout.chat_collapsed).cloned(), |this, chat| {
+                    .when_some(self.chat().filter(|_| split).cloned(), |this, chat| {
                         this.child(div().w(px(chat_width)).h_full().flex_shrink_0().child(chat))
                     })
                     .map(|this| match self.panel().cloned() {
@@ -523,10 +545,13 @@ impl Render for Shell {
                             Panel::Web(panel) => this.child(panel),
                             Panel::Desktop(panel) => this.child(panel),
                         })),
-                        None => this.child(div().flex_1().min_w_0().h_full().child(self.home.clone())),
+                        None => this.child(div().flex_1().min_w_0().h_full().map(|area| match self.dashboard() {
+                            Some(dashboard) => area.child(dashboard.clone()),
+                            None => area.child(self.home.clone()),
+                        })),
                     }),
             )
-            .when(self.selected.is_some() && !layout.chat_collapsed, |this| this.child(self.divider(window, cx)))
+            .when(split, |this| this.child(self.divider(window, cx)))
             .when(self.resizing, |this| this.child(self.resize_cover(cx)))
     }
 }

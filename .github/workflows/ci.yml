@@ -30,6 +30,9 @@ jobs:
             ~/.cargo/registry
             native/target
           key: native-${{ hashFiles('native/Cargo.lock') }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: native/mcp-apps/package-lock.json }
+      - run: npm ci --prefix mcp-apps --ignore-scripts
       # 不下载 Chromium；接 Chromium 的部分只做类型检查
       - run: cargo test --locked --no-default-features
       - run: cargo check --locked --no-default-features --features dox
