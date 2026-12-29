@@ -220,6 +220,13 @@ impl WebView {
 
     pub fn execute_javascript(&self, _code: &str) {}
 
+    /// Subscribe to page events. A new subscriber replaces the previous one.
+    pub fn devtools_events(&self) -> async_channel::Receiver<String> {
+        let (tx, rx) = async_channel::bounded(512);
+        drop(tx);
+        rx
+    }
+
     pub fn devtools_call(
         &self,
         _method: &str,

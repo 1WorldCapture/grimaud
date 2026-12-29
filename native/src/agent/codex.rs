@@ -21,7 +21,10 @@ use super::tool_preview::{self, Content};
 use super::tools::{Call, ToolDef};
 use crate::store::{read_json, write_json};
 
+const SHELL_TOOLS: [&str; 2] = ["exec_command", "write_stdin"];
+
 pub(super) struct Request {
+    pub shell: Option<Value>,
     pub ready: Ready,
     pub prompt: String,
     pub text: String,
@@ -83,10 +86,13 @@ struct Calls {
 }
 
 impl Calls {
-    fn record(&mut self, id: &str) -> Result<()> {
+    fn record(&mut self, id: &str, native: bool) -> Result<()> {
         ensure!(self.seen.insert(id.to_owned()), "Codex 重复请求同一步操作，已停止");
         ensure!(self.seen.len() <= MAX_STEPS, "已连续操作 {MAX_STEPS} 步，先停下来。发“继续”可以接着做");
-        self.order.push_back(id.to_owned());
+        // Native commands run inside Codex and never produce an item/tool/call RPC.
+        if !native {
+            self.order.push_back(id.to_owned());
+        }
         Ok(())
     }
 
@@ -114,8 +120,20 @@ impl Request {
             "baseInstructions":self.prompt,"model":self.ready.model.id,"cwd":root,
             "modelProvider":"grimaud","sandbox":"read-only","approvalPolicy":"never"
         });
+        if let Some(env) = &self.shell {
+            params["sandbox"] = json!("workspace-write");
+            params["config"] = json!({
+                "features.shell_tool": true,
+                "features.unified_exec": true,
+                "sandbox_workspace_write.network_access": true,
+                "sandbox_workspace_write.exclude_tmpdir_env_var": true,
+                "shell_environment_policy.exclude": ["GRIMAUD_MODEL_KEY", "CODEX_HOME"],
+                "allow_login_shell": false,
+                "shell_environment_policy.set": env
+            });
+        }
         if let Some(size) = self.ready.model.context_window {
-            params["config"] = json!({"model_context_window":size});
+            params["config"]["model_context_window"] = json!(size);
         }
         if !probe && let Some(binding) = Binding::load(root)? {
             if binding.provider == self.ready.scope {
@@ -183,7 +201,10 @@ impl Request {
         }
         let thread = self.thread(&server, root, probe).await?;
         let mut sub = server.subscribe(&thread)?;
-        let names = self.tools.iter().filter(|d| self.allowed(d)).map(|d| d.name).collect();
+        let mut names: Vec<_> = self.tools.iter().filter(|d| self.allowed(d)).map(|d| d.name).collect();
+        if self.shell.is_some() {
+            names.extend(SHELL_TOOLS);
+        }
         if self.cancel.is_cancelled() {
             return Ok(());
         }
@@ -230,8 +251,9 @@ impl Request {
                 biased;
                 _=self.cancel.cancelled()=>return Ok(()),
                 Some((id, name)) = route.orders.recv() => {
-                    ensure!(self.tools.iter().any(|d| d.name == name && self.allowed(d)), "当前助手未开放工具 {name}");
-                    calls.record(&id)?;
+                    let native = self.shell.is_some() && SHELL_TOOLS.contains(&name.as_str());
+                    ensure!(native || self.tools.iter().any(|d| d.name == name && self.allowed(d)), "当前助手未开放工具 {name}");
+                    calls.record(&id, native)?;
                     continue;
                 }
                 msg = timeout(Duration::from_secs(360), sub.events.recv()) => msg.context("等待 Codex 回复超时")?.context("Codex 连接中断")?,
@@ -247,6 +269,20 @@ impl Request {
                 continue;
             }
             match method {
+                "item/started" | "item/completed" if self.shell.is_some() && p["turnId"] == turn && p["item"]["type"] == "commandExecution" => {
+                    let item = &p["item"];
+                    let key = format!("{turn}:{}", field(item, "id")?);
+                    if method == "item/started" {
+                        has_answer = false;
+                        self.events.send(Update::Start(key, "exec_command", json!({"text":item["command"]}))).ok();
+                    } else {
+                        let output = item["aggregatedOutput"].as_str().unwrap_or_default();
+                        let status = item["exitCode"].as_i64().map(|code| format!("退出码 {code}")).unwrap_or_else(|| "命令结束".into());
+                        let preview =
+                            tool_preview::render(&[Content::Text { text: format!("{status}\n{output}") }], item["status"] != "completed");
+                        self.events.send(Update::Result(key, preview)).ok();
+                    }
+                }
                 "item/agentMessage/delta" if p["turnId"] == turn => {
                     if let Some(text) = p["delta"].as_str() {
                         self.events.send(Update::Delta(text.into())).ok();
@@ -304,6 +340,7 @@ pub(super) async fn probe(ready: Ready) -> Result<()> {
     let (calls, incoming) = async_channel::bounded(1);
     let (events, _) = tokio::sync::mpsc::unbounded_channel();
     let request = Request {
+        shell: None,
         ready,
         tools: vec![ToolDef::new("grimaud_probe", "测试工具连接，返回 OK。", json!({}), &[])],
         prompt: "先调用一次 grimaud_probe，再原样回复工具返回的文字。".into(),
@@ -340,18 +377,19 @@ mod tests {
     fn model_order_wins_over_concurrent_rpc_delivery() {
         let mut calls = Calls::default();
         let request = |id| json!({"params":{"callId":id}});
-        calls.record("read").unwrap();
-        calls.record("write").unwrap();
+        calls.record("read", false).unwrap();
+        calls.record("shell", true).unwrap();
+        calls.record("write", false).unwrap();
         calls.enqueue(request("write")).unwrap();
         assert!(calls.next().is_none());
         calls.enqueue(request("read")).unwrap();
         assert_eq!(calls.next(), Some(request("read")));
         assert_eq!(calls.next(), Some(request("write")));
-        assert!(calls.record("write").is_err());
+        assert!(calls.record("write", false).is_err());
         assert!(calls.enqueue(request("read")).is_err());
         calls.enqueue(request("late")).unwrap();
         assert!(calls.next().is_none());
-        calls.record("late").unwrap();
+        calls.record("late", false).unwrap();
         assert_eq!(calls.next(), Some(request("late")));
     }
 
@@ -359,9 +397,9 @@ mod tests {
     fn an_over_budget_batch_cannot_run_extra_tools() {
         let mut calls = Calls::default();
         for n in 0..MAX_STEPS {
-            calls.record(&n.to_string()).unwrap();
+            calls.record(&n.to_string(), n % 2 == 0).unwrap();
         }
-        assert!(calls.record("extra").is_err());
-        assert_eq!(calls.order.len(), MAX_STEPS);
+        assert!(calls.record("extra", false).is_err());
+        assert_eq!(calls.order.len(), MAX_STEPS / 2);
     }
 }

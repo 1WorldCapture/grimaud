@@ -73,7 +73,7 @@ try {
     const saved = await readFile(join(data, "model.json"), "utf8");
     assert.ok(saved.includes("see-all") && !saved.includes("test-key"), "密钥不写进文件");
   });
-  await step("能对话，会用记忆，没有命令行和文件工具", async () => {
+  await step("网页助手能用记忆和原生 Shell，不额外开放文件工具", async () => {
     model.play([
       [tool("memory_list"), tool("memory_write", { path: "skills/submit.md", content: "先填内容再回车" })],
       (body) => { assert.match(lastText(body), /还没有记忆[^]*已保存/); return [tool("memory_read", { path: "../../../model.json" })]; },
@@ -86,7 +86,8 @@ try {
     assert.match(actions[1].result, /已保存/);
     assert.match(actions[2].result, /执行失败：.*只能用记忆目录/s);
     const names = model.requests[0].tools.map((item) => item.name);
-    assert.deepEqual(names.filter((name) => !/^(message_user$|memory_|navigate|read_page|get_page_text|click|fill_field|type_text|press_key|scroll|hover|wait|screenshot)/.test(name)), []);
+    assert.deepEqual(names.filter((name) => !/^(exec_command$|write_stdin$|message_user$|memory_|navigate|read_page|get_page_text|click|fill_field|type_text|press_key|scroll|hover|wait|screenshot)/.test(name)), []);
+    assert.ok(names.includes("exec_command") && names.includes("write_stdin"));
     assert.ok(names.includes("screenshot"));
   });
 

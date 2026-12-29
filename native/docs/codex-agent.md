@@ -33,8 +33,24 @@ Codex 始终使用 Responses。共享的[本机协议转换服务](../src/agent/
 ## 原生技能
 
 - 在工作目录的 `AGENTS.md` 写长期指令。旧的 `AGENT.md` 是备用文件名。技能放在 `.agents/skills/<名称>/SKILL.md`，开头使用带 `name` 和 `description` 的 YAML 元数据。
-- 每轮开始前调用 `skills/list`，为当前目录指定 `forceReload`，让 Codex 刷新技能目录。默认提供名称、描述和路径，正文按需载入。用 `$技能名` 显式调用时，Codex 将选中技能的内容加入会话。模型也可以通过受限的 `memory_read` 读取当前助手技能目录中的 Markdown 文件。旧 `skills/*.md` 仍可通过记忆工具访问。不要给助手开放通用文件或命令执行工具。
+- 每轮开始前调用 `skills/list`，为当前目录指定 `forceReload`，让 Codex 刷新技能目录。默认提供名称、描述和路径，正文按需载入。用 `$技能名` 显式调用时，Codex 将选中技能的内容加入会话。模型也可以通过受限的 `memory_read` 读取当前助手技能目录中的 Markdown 文件。旧 `skills/*.md` 仍可通过记忆工具访问。
 - 主助手的添加应用技能仅在主助手目录缺少该文件时写入。X Package 使用[独立的 Rust 安装器](../packages/x/README.md)。技能无法改变宿主授权的工具清单。
+
+## Web Bot 与 Agent Browser
+
+共享 App Server 默认关闭 Shell。网页助手在创建和恢复 Thread 时启用 Codex 原生的 `exec_command` 和 `write_stdin`。主助手、桌面助手和模型连接测试沿用关闭状态。命令由 Codex 执行，计入每轮操作次数，执行状态和输出摘要显示在操作卡片中。
+
+网页助手用 Bot 工作目录作为命令的初始目录和 `HOME`，使用 `workspace-write` 沙箱，可联网，无逐条命令确认。命令可以读取工作目录以外的文件，Shell 发起的网络请求也不经过网页面板的站点授权。只在可信环境中试用。Grimaud 不向命令环境传递模型转发令牌。
+
+[打包脚本](../agent-browser.sh)从官方 npm 发布包提取 [Agent Browser 0.45.1](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.1) 的 macOS 原生 CLI 和配套操作指南。打包时按架构校验 SHA-256，核对仓库中的 [官方 Skill](../vendor/agent-browser/SKILL.md) 与同版本发布包完全相同，并签名。升级时同步更新版本号、三个校验值、Skill 和许可证。用户无需全局安装 CLI、Node.js 或 Chrome。
+
+启动 Grimaud 和新增应用时会把官方 Skill 补到每个 Web Bot 的 `.agents/skills/agent-browser/SKILL.md`，已有同名文件保留。主助手与桌面助手不安装。Codex 原生发现技能后，网页助手可用 `agent-browser skills get core` 读取与 CLI 匹配的操作指南。交互从 `agent-browser snapshot -i` 开始，无需传入端口、会话名或 Provider。应用专用技能仍可使用原有工具，两套工具的元素编号各自独立。
+
+[页面连接](../src/agent/browser.rs)通过每个 Web Bot 私有的临时目录配置 `browser.provider`，只向 CLI 提供当前 WebView 的连接。CEF 的全局远程调试保持关闭。每轮使用一个随机路径的本地 WebSocket，转发页面 DevTools 命令、响应和事件。宿主对页面访问和跨站导航沿用站点检查。弹窗和其他应用的页面不参与目标选择。结束或取消时关闭本轮连接，保留面板和原登录状态。下一轮重新获取元素编号。
+
+### 验证网页绑定
+
+在 macOS 打包后运行 `node test/agent-browser.mjs dist/Grimaud.app`。可将旧版应用路径作为第二个参数验证 Thread 升级。测试用独立临时目录、内存密钥、本地测试站和模拟模型，实际运行 Codex App Server、Shell、随包 CLI 和 CEF。两个 Web Bot 并发读取快照、填写并点击，测试核对每个面板的输入值、点击次数、页面 ID 和测试登录态，再检查重连、导航和拒绝跨站请求。
 
 ## 工具、停止与清理
 
@@ -58,6 +74,8 @@ node test/threads.mjs dist/Grimaud.app
 node test/providers.mjs dist/Grimaud.app
 ```
 
+可运行 `TEST_AGENT_BROWSER=1 node test/threads.mjs dist/Grimaud.app` 验证恢复 Thread 后可以调用随包 CLI。
+
 桌面测试需要辅助功能和屏幕录制授权，会打开临时 TextEdit 文稿并切换到 Finder。具备条件后执行 `node test/desktop.mjs dist/Grimaud.app`。
 
-动态工具接口仍为实验性。升级时还要验证回环请求的 Thread 和 Turn 标识。升级前用 `codex app-server generate-json-schema --experimental --out <目录>` 对比协议，同步更新打包脚本、运行时版本检查和 SDK 验证脚本。核对实际模型请求里的工具清单，特别检查 V1 子助手、命令行和本地图片工具是否仍关闭。随包的许可证和声明来自 [Codex 0.177.4](https://github.com/openai/codex/tree/rust-v0.177.4)。
+动态工具接口仍为实验性。升级时还要验证回环请求的 Thread 和 Turn 标识。升级前用 `codex app-server generate-json-schema --experimental --out <目录>` 对比协议，同步更新打包脚本、运行时版本检查和 SDK 验证脚本。核对实际模型请求里的工具清单，检查 Shell 是否只对网页助手开放，以及 V1 子助手和本地图片工具是否仍关闭。随包的许可证和声明来自 [Codex 0.177.4](https://github.com/openai/codex/tree/rust-v0.177.4)。

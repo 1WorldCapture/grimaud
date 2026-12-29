@@ -41,10 +41,11 @@ pub(super) fn reset(state: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn start(context: Context, ready: Ready, text: String, cancel: CancellationToken) -> Turn {
+pub(super) fn start(context: Context, ready: Ready, text: String, cancel: CancellationToken, shell: Option<Value>) -> Turn {
     let (calls, incoming) = async_channel::unbounded();
     let (events, updates) = mpsc::unbounded_channel();
-    let request = codex::Request { ready, prompt: context.instructions, tools: context.tools, text, calls, events, cancel };
+    let request =
+        codex::Request { ready, prompt: context.instructions, tools: context.tools, shell, text, calls, events, cancel };
     let worker = RUNTIME.spawn(async move { request.run(&context.state, false).await });
     Turn { calls: incoming, updates, worker }
 }

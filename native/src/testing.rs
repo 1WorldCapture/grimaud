@@ -331,6 +331,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "dock": shell.store().dock(),
         "selected": shell.selected().map(|app| app.name.clone()),
         "url": page.map(|page| page.url()),
+        "targetId": page.and_then(|page| page.target_id()),
         "title": page.map(|page| page.title()),
         "loading": page.map(|page| page.is_loading()),
         "preview": panel.is_some_and(|panel| panel.showing_preview()),

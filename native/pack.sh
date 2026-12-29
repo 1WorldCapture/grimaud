@@ -22,6 +22,8 @@ rm -rf "$fresh"
 cargo run --release --locked --quiet --bin bundle -- "$fresh"
 # 从里到外签名
 app="$fresh/Grimaud.app"
+sh agent-browser.sh "$app"
+codesign --force --sign "$identity" "$app/Contents/MacOS/agent-browser"
 cp -L "$codex_bin" "$app/Contents/MacOS/codex"
 cp vendor/codex/LICENSE "$app/Contents/Resources/codex-LICENSE.txt"
 cp vendor/codex/NOTICE "$app/Contents/Resources/codex-NOTICE.txt"
