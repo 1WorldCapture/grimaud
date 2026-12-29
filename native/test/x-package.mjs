@@ -1,57 +1,24 @@
-// Run with no arguments for the offline installation checks, or pass a bundle to exercise CEF.
+// Exercise CEF and the Codex App Server using the existing integration harness.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openApp, until } from "./lib.mjs";
 import { lastText, say, startFakeModel, tool } from "./responses.mjs";
 
+if (!process.argv[2]) throw Error("请提供 Grimaud.app 路径");
 const data = await mkdtemp(join(tmpdir(), "grimaud-x-package-"));
-const bot = join(data, "bots", "social");
-const skills = join(bot, "skills");
-const installer = join(import.meta.dirname, "../packages/x/install.mjs");
-const apps = [
-  { id: "social", name: "X", kind: "web", url: "https://x.com/", allowedHosts: [] },
-  { id: "other", name: "X", kind: "web", url: "https://x.com.example.org/" },
-];
-function install(id, success) {
-  const result = spawnSync(process.execPath, [installer, id, "--data", data], { encoding: "utf8" });
-  assert.equal(result.status, success ? 0 : 1, result.stderr);
-}
-
 try {
-  await writeFile(join(data, "apps.json"), JSON.stringify(apps));
-  for (const id of ["main", "social", "other"]) await mkdir(join(data, "bots", id, "skills"), { recursive: true });
-  for (const id of ["main", "other", "../social"]) install(id, false);
-  const conflict = join(skills, "x-publish.md");
-  await writeFile(conflict, "保留原文");
-  install("social", false);
-  assert.deepEqual(await readdir(bot), ["skills"]);
-  assert.deepEqual(await readdir(skills), ["x-publish.md"]);
-  assert.equal(await readFile(conflict, "utf8"), "保留原文");
-  await rm(conflict);
-  await symlink(join(data, "apps.json"), conflict);
-  install("social", false);
-  await rm(conflict);
-  await mkdir(join(skills, "large"));
-  await writeFile(join(skills, "large", "SKILL.md"), "a".repeat(64 * 1024));
-  install("social", false);
-  assert.deepEqual(await readdir(bot), ["skills"]);
-  assert.deepEqual(await readdir(skills), ["large"]);
-  await rm(join(skills, "large"), { recursive: true });
+  const app = { id: "social", name: "X", kind: "web", url: "https://x.com/", allowedHosts: [] };
+  await writeFile(join(data, "apps.json"), JSON.stringify([app]));
+  const skills = join(data, "bots", app.id, "skills");
+  await mkdir(skills, { recursive: true });
   await writeFile(join(skills, "personal.md"), "本地自定义技能");
-  await writeFile(join(bot, "transcript.json"), "[]");
-  install("social", true);
-  install("social", true);
-  assert.deepEqual((await readdir(skills)).sort(), ["personal.md", "x-publish.md", "x-read.md", "x-search.md"]);
-  assert.equal(await readFile(join(skills, "personal.md"), "utf8"), "本地自定义技能");
-  assert.equal(await readFile(join(bot, "transcript.json"), "utf8"), "[]");
-  assert.deepEqual(JSON.parse(await readFile(join(data, "apps.json"), "utf8")), apps);
-  assert.deepEqual(await readdir(join(data, "bots", "main")), ["skills"]);
-  assert.deepEqual(await readdir(join(data, "bots", "other")), ["skills"]);
-  console.log("✓ 只安装到指定的 X 应用，拒绝冲突和链接，重复安装保留用户数据和权限");
-  if (process.argv[2]) await checkBrowser(resolve(process.argv[2]));
+  execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "install-x", "--", app.id, "--data", data], {
+    cwd: join(import.meta.dirname, ".."), stdio: "inherit",
+  });
+  await checkBrowser(resolve(process.argv[2]));
 } finally {
   await rm(data, { recursive: true, force: true, maxRetries: 4 });
 }

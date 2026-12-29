@@ -10,22 +10,23 @@
 
 ## 手动安装
 
-在 `native/` 下执行以下命令。先确认 Grimaud 已添加并打开过 `https://x.com/`。在 macOS 上可用下列命令列出本机已有的 X 应用及其 ID。
+X Package 只包含 JSON 和 Markdown。独立的 [Rust 安装器](../../tools/install-x/) 将指令和技能编译进可执行文件，查找应用、安装和使用都无需 Node.js。编译安装器也无需构建 Grimaud 或下载 Chromium。
+
+先在 Grimaud 添加并打开 `https://x.com/`，然后在 `native/` 下列出已有的 X 应用。
 
 ```sh
-node -e 'for (const a of require(process.argv[1])) if (a.kind === "web" && new URL(a.url).origin === "https://x.com") console.log(a.id, a.name)' \
-  "$HOME/Library/Application Support/com.grimaud.desktop/apps.json"
+cargo run --locked -p install-x -- --list
 ```
 
 将下方的 `<应用ID>` 换成目标应用的 ID。
 
 ```sh
-node packages/x/install.mjs '<应用ID>'
+cargo run --locked -p install-x -- '<应用ID>'
 ```
 
-安装脚本只向 `~/.grimaude/bots/<应用ID>/` 写入 `AGENT.md` 和清单中的三个技能文件。重复安装会跳过内容相同的文件。遇到同名内容冲突或指令与技能合计超过 64 KiB 时，脚本在写入前停止。已有对话、其他技能和站点授权保持原样。
+安装器只向 `~/.grimaude/bots/<应用ID>/` 写入 `AGENT.md` 和清单中的三个技能文件。重复安装会跳过内容相同的文件。遇到同名内容冲突或指令与技能合计超过 64 KiB 时，安装器在写入前停止。已有对话、其他技能和站点授权保持原样。
 
-如果 Grimaud 用 `--data` 启动，给安装命令追加 `--data '<同一个测试目录>'`，脚本会在该目录内查找应用和 Bot。移除包时先核对清单，只移走本次新增且未经个人修改的文件，保留安装前就存在的文件。
+如果 Grimaud 用 `--data` 启动，给查询和安装命令追加 `--data '<同一个测试目录>'`。移除包时先核对清单，只移走本次新增且未经个人修改的文件，保留安装前就存在的文件。
 
 ## 网页与公开数据
 
@@ -35,11 +36,10 @@ node packages/x/install.mjs '<应用ID>'
 
 ## 验证
 
-在 `native/` 下运行离线安装检查。传入打包后的应用路径可追加联网检查。
+在 `native/` 下运行安装测试。测试使用临时目录，核对清单与安装结果，并检查文件冲突、大小限制和重复安装。
 
 ```sh
-node test/x-package.mjs
-node test/x-package.mjs dist/Grimaud.app
+cargo test --locked -p install-x
 ```
 
-联网检查使用独立临时数据、真实 Codex App Server 和本地模拟模型，验证指令加载、拒绝和同意跨站访问、读取真实公开帖子以及返回 X。它不登录个人账号、不发布内容，也不评估真实模型的自主判断。
+原生版的[联网集成测试](../../README.md)另行验证 Bot 加载技能、跨站授权和 FxTwitter 读取流程。

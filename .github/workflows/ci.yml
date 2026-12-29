@@ -30,6 +30,7 @@ jobs:
             ~/.cargo/registry
             native/target
           key: native-${{ hashFiles('native/Cargo.lock') }}
+      - run: cargo test --locked -p install-x
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: native/mcp-apps/package-lock.json }
       - run: npm ci --prefix mcp-apps --ignore-scripts

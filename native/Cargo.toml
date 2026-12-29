@@ -62,7 +62,7 @@ semver = "1"
 security-framework = "3"
 
 [workspace]
-members = ["crates/gpui-web"]
+members = ["crates/gpui-web", "tools/install-x"]
 exclude = ["vendor/sewana-ui"]
 
 [profile.release]

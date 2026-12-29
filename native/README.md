@@ -82,6 +82,7 @@ node test/check.mjs dist/Grimaud.app
 node test/session.mjs dist/Grimaud.app
 node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/x-package.mjs dist/Grimaud.app
 node test/providers.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
@@ -89,6 +90,8 @@ node test/dashboard.mjs dist/Grimaud.app
 node test/field.mjs dist/Grimaud.app     # 会短暂到前台
 node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 ```
+
+`x-package.mjs` 复用 Node.js 集成测试框架，在临时目录用 Rust 安装 X Package，再通过真实 Codex App Server 和模拟模型检查跨站授权、读取公开帖子和返回 X。需要能访问 FxTwitter，无需登录个人账号。
 
 调试时一定要带 `--data`，否则用的是正式数据。
 
