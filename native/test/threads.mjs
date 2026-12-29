@@ -32,7 +32,9 @@ const inspect = (id, body) => {
   const text = JSON.stringify(body.input);
   assert.ok(text.includes("instructions-" + id) && text.includes("body-" + id));
   assert.ok(!text.includes(bots.find(other => other !== id)));
-  assert.ok(!body.tools.some(t => ["shell", "exec_command", "list_apps"].includes(t.name)));
+  const names = body.tools.map(t => t.name);
+  assert.ok(names.includes("exec_command") && names.includes("write_stdin"));
+  assert.ok(!names.includes("list_apps"));
 };
 const release = Promise.withResolvers();
 try {
@@ -54,7 +56,8 @@ try {
     async body => { inspect("alpha", body); await release.promise; return [say("不会显示")]; },
     body => {
       inspect("beta", body);
-      return [tool("wait", { seconds: 1 }), tool("memory_read", {path: ".agents/skills/check/SKILL.md"})];
+      const cmd = 'test "$PWD" = "$HOME" && test -z "$GRIMAUD_MODEL_KEY" && echo shell-ok > proof && cat proof';
+      return [tool("wait", { seconds: 1 }), tool("exec_command", {cmd}), tool("memory_read", {path: ".agents/skills/check/SKILL.md"})];
     },
     body => { assert.match(lastText(body), /body-beta/); return [say("完成 beta")]; },
   ]);
@@ -75,8 +78,11 @@ try {
   assert.equal((await idle()).transcript.at(-1).text, "已停止");
   release.resolve();
   await send("select 1");
-  assert.equal((await idle()).transcript.at(-1).text, "完成 beta");
+  const {transcript} = await idle();
   model.check();
+  assert.equal(transcript.at(-1).text, "完成 beta");
+  assert.ok(transcript.some(item => item.kind === "action" && /退出码 0[^]*shell-ok/.test(item.result)));
+  assert.equal(await readFile(join(dir("beta"), "proof"), "utf8"), "shell-ok\n");
   assert.deepEqual(processes(), first);
   console.log("✓ 两个独立工作目录和同名技能共享一个 Codex 进程，停止一个不影响另一个");
   const previous = await binding("beta");
@@ -85,14 +91,29 @@ try {
   model.play([body => {
     inspect("beta", body);
     assert.match(JSON.stringify(body.input), /完成 beta/);
+    const cmd = process.env.TEST_AGENT_BROWSER
+      ? "cat proof && agent-browser --version && agent-browser skills get core | head -n 3"
+      : "cat proof";
+    return [tool("exec_command", {cmd})];
+  }, body => {
+    assert.match(lastText(body), /shell-ok/);
+    if (process.env.TEST_AGENT_BROWSER) assert.match(lastText(body), /agent-browser \d+\.[^]*name: core/);
+    return [tool("exec_command", {cmd: 'read -r line && echo "received:$line"', tty: true, yield_time_ms: 250})];
+  }, body => {
+    const running = /session ID (\d+)/i.exec(lastText(body));
+    assert.ok(running, lastText(body));
+    return [tool("write_stdin", {session_id: Number(running[1]), chars: "test-input\n"})];
+  }, body => {
+    assert.match(lastText(body), /received:test-input/);
     return [say("已恢复")];
   }]);
   await send("say 继续");
-  assert.equal((await idle()).transcript.at(-1).text, "已恢复");
+  const resumed = await idle();
   model.check();
+  assert.equal(resumed.transcript.at(-1).text, "已恢复");
   assert.equal(await binding("beta"), previous);
   assert.equal(processes().length, 1);
-  console.log("✓ 共享进程退出后按原 Thread ID 恢复历史");
+  console.log("✓ 恢复原 Thread 后仍能运行命令并向交互进程写入输入");
 } finally {
   release.resolve();
   await app?.quit();

@@ -97,8 +97,9 @@ impl Store {
         dock.sync(apps.iter().map(|app| app.id.as_str()));
         let store = Self { root: root.into(), bots, apps, dock, layout: Layout { chat_width, ..layout } };
         // A broken local workspace must not prevent opening the other apps.
-        for id in std::iter::once("main").chain(store.apps.iter().map(|app| app.id.as_str())) {
-            if let Err(error) = store.prepare_bot(id) {
+        let apps = store.apps.iter().map(|app| (app.id.as_str(), matches!(app.surface, Surface::Web { .. })));
+        for (id, web) in std::iter::once(("main", false)).chain(apps) {
+            if let Err(error) = store.prepare_bot(id, web) {
                 tracing::warn!("无法准备助手目录：{error:#}");
             }
         }
@@ -113,7 +114,7 @@ impl Store {
         self.bots.join(id)
     }
 
-    fn prepare_bot(&self, id: &str) -> Result<()> {
+    fn prepare_bot(&self, id: &str, web: bool) -> Result<()> {
         let dir = self.bot_dir(id);
         if dir.is_symlink() || dir.join("skills").is_symlink() || dir.join(".agents").is_symlink() || dir.join(".agents/skills").is_symlink() {
             bail!("助手目录不能是符号链接：{}", dir.display());
@@ -126,6 +127,23 @@ impl Store {
             builder.mode(0o700);
         }
         builder.create(dir.join(".agents/skills"))?;
+        if web {
+            let skill = dir.join(".agents/skills/agent-browser");
+            if skill.is_symlink() {
+                bail!("浏览器技能目录不能是符号链接");
+            }
+            builder.create(&skill)?;
+            let file = skill.join("SKILL.md");
+            if file.is_symlink() {
+                bail!("浏览器技能不能是符号链接");
+            }
+            if !file.try_exists()? {
+                use std::io::Write;
+                let mut draft = tempfile::NamedTempFile::new_in(&skill)?;
+                draft.write_all(include_bytes!("../vendor/agent-browser/SKILL.md"))?;
+                draft.persist_noclobber(file)?;
+            }
+        }
         builder.create(dir.join("skills")).with_context(|| format!("创建助手目录 {}", dir.display()))
     }
 
@@ -249,7 +267,7 @@ impl Store {
 
     fn add(&mut self, name: &str, surface: Surface) -> Result<App> {
         let app = App { id: uuid::Uuid::new_v4().to_string(), name: name.into(), surface };
-        self.prepare_bot(&app.id)?;
+        self.prepare_bot(&app.id, matches!(app.surface, Surface::Web { .. }))?;
         self.apps.push(app.clone());
         self.sync_dock();
         self.save_apps()?;
@@ -362,6 +380,24 @@ mod tests {
         reopened.remove(&mail.id).unwrap();
         assert!(!workspace.exists());
         assert!(bots.join("main/skills").is_dir());
+    }
+
+    #[test]
+    fn browser_skill_is_provisioned_only_for_web_bots_and_preserves_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::open(root.path()).unwrap();
+        let web = store.add_web("example.org", "网站").unwrap();
+        let desktop = store.add_desktop("编辑器", DesktopApp::default()).unwrap();
+        let path = |id: &str| store.bot_dir(id).join(".agents/skills/agent-browser/SKILL.md");
+        let official = include_str!("../vendor/agent-browser/SKILL.md");
+        assert_eq!(std::fs::read_to_string(path(&web.id)).unwrap(), official);
+        assert!(!path(&desktop.id).exists() && !path("main").exists());
+        std::fs::remove_file(path(&web.id)).unwrap();
+        Store::open(root.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(path(&web.id)).unwrap(), official);
+        std::fs::write(path(&web.id), "custom").unwrap();
+        Store::open(root.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(path(&web.id)).unwrap(), "custom");
     }
 
     #[test]

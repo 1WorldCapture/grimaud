@@ -11,13 +11,14 @@ pub fn application_prompt(app: &App, vision: bool) -> String {
     let surface = match &app.surface {
         Surface::Web { url, .. } => {
             let how = if vision {
-                "先用 read_page 了解页面并按 ref 操作；读不出结构时再截图，按坐标操作。"
+                "需要图像时用 screenshot 看右侧页面，按坐标操作。"
             } else {
-                "用 read_page 了解页面并按 ref 操作。你看不到图片，读不出结构时告诉用户。"
+                "你看不到图片，读不出结构时告诉用户。"
             };
             format!(
                 "你负责的应用是网页「{name}」（{url}）。用户在右侧面板看到的就是你操作的同一个页面，登录状态也是同一份。
 {how}
+通用网页操作使用 agent-browser 技能，经 Shell 直接运行随应用安装的 agent-browser。它已自动连接本应用面板，无需安装或启动浏览器。先运行 agent-browser skills get core，再用 agent-browser snapshot -i 查看当前页。保持默认连接和会话，不另开标签页，不指定 --cdp、--session 或 --provider。新一轮任务或页面变化后重新获取快照。应用专用技能可以继续使用原有网页工具，元素编号不能混用。跨站时用 navigate 请求授权。
 需要登录、输入密码或验证码时，停下来请用户在右侧面板自己完成，不要替用户输入。"
             )
         }
@@ -76,6 +77,7 @@ pub fn home_prompt() -> String {
 
 pub fn describe_call(name: &str, args: &Value) -> String {
     let label = match name {
+        "exec_command" => "运行命令",
         "navigate" => "打开网页",
         "screenshot" => "看屏幕",
         "read_page" => "读取页面结构",

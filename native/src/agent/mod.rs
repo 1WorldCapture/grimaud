@@ -2,6 +2,7 @@
 
 mod ax_tree;
 mod bot;
+mod browser;
 mod bridge;
 mod codex;
 pub(crate) use codex::{configure as configure_codex,forget as forget_thread};
@@ -100,6 +101,7 @@ struct Run {
 
 pub struct Agent {
     bot: Bot,
+    browser: Option<Rc<browser::Browser>>,
     models: Rc<Models>,
     stage: Stage,
     /// 用户允许 agent 操作这个桌面软件，退出 Grimaud 前有效
@@ -125,7 +127,11 @@ impl Agent {
         );
         let bot = Bot::application(store, app);
         let transcript = load_transcript(&bot.workspace)?;
-        Ok(Self::new(bot, models, stage, transcript, cx))
+        let mut agent = Self::new(bot, models, stage, transcript, cx);
+        if matches!(agent.stage, Stage::Web { .. }) {
+            agent.browser = Some(Rc::new(browser::Browser::new()?));
+        }
+        Ok(agent)
     }
 
     pub fn home(store: &Store, models: Rc<Models>, shell: WeakEntity<Shell>, transcript: Vec<Item>, cx: &mut App) -> Self {
@@ -134,7 +140,7 @@ impl Agent {
 
     fn new(bot: Bot, models: Rc<Models>, stage: Stage, transcript: Vec<Item>, cx: &mut App) -> Self {
         let conversation = conversation::Conversation::new(transcript, cx);
-        Self { bot, models, stage, approved: false, conversation, run: None, ask: None }
+        Self { bot, browser: None, models, stage, approved: false, conversation, run: None, ask: None }
     }
 
     pub fn has_model(&self) -> bool {
@@ -237,8 +243,8 @@ impl Agent {
     }
 
     async fn work(this: &WeakEntity<Self>, text: String, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
-        let (ready, bot, stage) = this.read_with(cx, |this, _| {
-            (this.models.ready(this.bot.model_target()), this.bot.clone(), this.stage.clone())
+        let (ready, bot, stage, browser) = this.read_with(cx, |this, _| {
+            (this.models.ready(this.bot.model_target()), this.bot.clone(), this.stage.clone(), this.browser.clone())
         })?;
         let ready = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
@@ -252,7 +258,17 @@ impl Agent {
         if let Stage::Desktop(window) = &stage {
             Self::begin(this, window, cancel, cx).await?;
         }
-        let runtime::Turn { calls, mut updates, worker } = runtime::start(context, ready, text, cancel.clone());
+        let mut binding = None;
+        let shell = if let (Stage::Web { view, .. }, Some(browser)) = (&stage, browser) {
+            let root = context.state.canonicalize()?;
+            let env = browser.environment(&root)?;
+            let relay = browser.bind(this.clone(), view.clone(), cancel.clone(), cx)?;
+            binding = Some((browser, relay, root));
+            Some(env)
+        } else {
+            None
+        };
+        let runtime::Turn { calls, mut updates, worker } = runtime::start(context, ready, text, cancel.clone(), shell);
         let hands = cx.spawn({
             let this = this.clone();
             let cancel = cancel.clone();
@@ -274,7 +290,11 @@ impl Agent {
             this.update(cx, |this, cx| this.conversation.receive(buffer.drain(..), cx))?;
         }
         drop(hands);
-        worker.await?
+        let result = worker.await;
+        if let Some((browser, relay, root)) = binding {
+            browser.finish(relay, &root).await;
+        }
+        result?
     }
 
     /// 在对话里问用户，等到回答为止。任务停止后没人回答，当作不允许。

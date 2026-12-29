@@ -240,6 +240,7 @@ pub(crate) struct Page {
         i32,
         futures::channel::oneshot::Sender<Result<String, String>>,
     )>,
+    pub devtools_events: Option<async_channel::Sender<String>>,
     pub next_devtools_id: i32,
     pub frame_rate: i32,
     /// Whether the last frame left the page out.
@@ -296,6 +297,7 @@ impl Page {
             app_keystrokes: Vec::new(),
             registrations: Vec::new(),
             devtools_calls: Vec::new(),
+            devtools_events: None,
             next_devtools_id: 1000,
             frame_rate: 60,
             offscreen: false,
@@ -1068,6 +1070,7 @@ wrap_life_span_handler! {
                 p.closed = true;
                 p.presenter = None;
                 p.registrations.clear();
+                p.devtools_events = None;
                 p.js_dialog = None;
                 p.file_dialog = None;
                 p.drag = None;
@@ -1115,6 +1118,27 @@ wrap_dev_tools_message_observer! {
     }
 
     impl DevToolsMessageObserver {
+        fn on_dev_tools_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            method: Option<&CefString>,
+            params: Option<&[u8]>,
+        ) {
+            with_page(&self.page, |p| {
+                let (Some(events), Some(method)) = (&p.devtools_events, method) else { return };
+                let params = params.filter(|raw| !raw.is_empty()).unwrap_or(b"{}");
+                let text = format!(
+                    r#"{{"method":"{}","params":{}}}"#,
+                    method.to_string(),
+                    String::from_utf8_lossy(params)
+                );
+                // A stalled client must never block the CEF thread.
+                if events.try_send(text).is_err() {
+                    p.devtools_events = None;
+                }
+            });
+        }
+
         fn on_dev_tools_method_result(
             &self,
             _browser: Option<&mut Browser>,

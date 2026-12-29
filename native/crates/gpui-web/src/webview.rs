@@ -475,6 +475,13 @@ impl WebView {
         }
     }
 
+    /// Subscribe to page events. A new subscriber replaces the previous one.
+    pub fn devtools_events(&self) -> async_channel::Receiver<String> {
+        let (tx, rx) = async_channel::bounded(512);
+        self.page.borrow_mut().devtools_events = Some(tx);
+        rx
+    }
+
     /// Calls a DevTools method on the page; resolves to the JSON result.
     pub fn devtools_call(
         &self,
