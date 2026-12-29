@@ -4,6 +4,8 @@
 
 关于应用、Bot、共享运行时和后续分发方式的取舍，见 [Grimaud 的 Bot 与应用](docs/bots.md)。
 
+要给已有的 X 网页 Bot 安装搜索、公开内容读取和起草发布技能，见 [X Package 手动安装说明](packages/x/README.md)。
+
 ## 目录
 
 - `src/`：应用。`shell` 是整个窗口（`shell/dock` 是左边的应用栏，`dock` 是它的排列和分组），`web` 是网页面板，`chat` 是对话栏和主对话，`policy` 是网址规则，`field` 让系统和语音输入软件认得出输入框，`store` 存应用列表和布局，`agent/` 是每个应用的 agent 和它的工具（`agent/home` 是主对话的，用来添加应用；怎么添加写在 `agent/skills/add-app.md`，改做法改它就行），`desktop`、`desktop_panel`、`capture` 是桌面软件的后台操作和实时画面，`guide` 是授权悬浮窗
