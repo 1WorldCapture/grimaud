@@ -52,6 +52,10 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
     };
     match command {
         "status" => return window.update(cx, |_, window, cx| status(shell.read(cx), window, cx)).map_err(fail),
+        "resize" => {
+            let bounds = point()?;
+            window.update(cx, |_, window, _| window.resize(size(bounds.x, bounds.y))).map_err(fail)?;
+        }
         "dashboard" => {
             let view = cx.update(|cx| shell.read(cx).dashboard().map(|d| d.read(cx).view.clone())).ok_or("请先回到首页")?;
             let snapshot = r#"new Promise(resolve => {
@@ -225,7 +229,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
         // connect 网址 密钥；choose 模型；save
         "connect" | "choose" | "save" => window
             .update(cx, |_, window, cx| {
-                let settings = shell.read(cx).settings().ok_or("没有打开设置")?;
+                let settings = shell.read(cx).settings().ok_or("没有打开设置")?.read(cx).model.clone();
                 settings.update(cx, |settings, cx| match command {
                     "connect" => {
                         let (url, key) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -258,7 +262,7 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
     let chat = shell.chat().map(|chat| chat.read(cx));
     let agent = chat.map(|chat| chat.agent().read(cx));
     let settings = shell.settings();
-    let settings = settings.as_ref().map(|settings| settings.read(cx));
+    let settings = settings.map(|settings| settings.read(cx));
     let transcript = agent.map(|agent| agent.transcript(cx));
     let size = window.viewport_size();
     json!({
@@ -295,12 +299,16 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
         "running": agent.is_some_and(|agent| agent.is_running()),
         "ask": agent.and_then(|agent| agent.pending()).map(|ask| ask.title.clone()),
         "askDetail": agent.and_then(|agent| agent.pending()).map(|ask| ask.detail.clone()),
-        "settings": settings.map(|settings| json!({
-            "busy": settings.is_busy(),
-            "error": settings.error(),
-            "vision": settings.vision(),
-            "models": settings.connection().map(|connection| connection.models.len()),
-        })),
+        "settings": settings.map(|page| {
+            let settings = page.model.read(cx);
+            json!({
+                "section": page.section(),
+                "busy": settings.is_busy(),
+                "error": settings.error(),
+                "vision": settings.vision(),
+                "models": settings.connection().map(|connection| connection.models.len()),
+            })
+        }),
         "size": [f32::from(size.width), f32::from(size.height)],
         "panelLeft": shell.panel_left(window),
     })

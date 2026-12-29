@@ -464,7 +464,7 @@ impl Shell {
                         Button::new("settings")
                             .ghost()
                             .icon(Icon::default().path("icons/settings.svg"))
-                            .tooltip("模型设置")
+                            .tooltip("设置")
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
             )

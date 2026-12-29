@@ -1,11 +1,12 @@
-//! 模型设置：填 base URL 和 API key，拉到模型列表后选一个，试用通过才保存。
+//! Window-level settings navigation. Each page keeps its own state.
+
+mod model;
 
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
+    ActiveTheme as _, Icon,
+    button::Button,
     h_flex,
     input::{InputEvent, InputState},
     v_flex,
@@ -13,34 +14,57 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::agent::models::{Choice, Connection, Listed, Models, Saved};
+use crate::agent::models::Models;
+use crate::desktop::{Desktop, Permissions};
 use crate::field;
+use crate::guide::PermissionGuide;
+use crate::shell::drag_area;
+use model::ModelForm;
 
-/// 模型多于这么多个时才显示搜索框
-const SEARCH_FROM: usize = 12;
-
-/// 已经保存好，可以关掉设置
 pub struct Done;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Busy {
-    Connecting,
-    Saving,
+enum Section {
+    Models,
+    Permissions,
+    Shortcuts,
+}
+
+impl Section {
+    const GROUPS: &[(&str, &[Self])] = &[("助手", &[Self::Models]), ("应用", &[Self::Permissions, Self::Shortcuts])];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Models => "模型服务",
+            Self::Permissions => "系统权限",
+            Self::Shortcuts => "键盘快捷键",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Models => "icons/boxes.svg",
+            Self::Permissions => "icons/shield-check.svg",
+            Self::Shortcuts => "icons/keyboard.svg",
+        }
+    }
+
+    fn matches(self, query: &str) -> bool {
+        let tags = match self {
+            Self::Models => "codex openai responses api key base url 地址 密钥 连接 看图 视觉",
+            Self::Permissions => "辅助功能 屏幕录制 截图 桌面软件 授权 隐私",
+            Self::Shortcuts => "快捷方式 工作台 网页 对话栏 缩放 shortcut",
+        };
+        query.split_whitespace().all(|word| self.label().contains(word) || tags.contains(word))
+    }
 }
 
 pub struct Settings {
-    models: Rc<Models>,
-    saved: Option<Saved>,
-    base_url: Entity<InputState>,
-    key: Entity<InputState>,
+    pub model: Entity<ModelForm>,
+    desktop: Desktop,
+    section: Section,
     search: Entity<InputState>,
-    connection: Option<Connection>,
-    chosen: Option<String>,
-    vision: bool,
-    busy: Option<Busy>,
-    error: Option<SharedString>,
-    /// 关掉设置时，没做完的连接跟着停
-    task: Option<Task<()>>,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -48,229 +72,229 @@ impl EventEmitter<Done> for Settings {}
 
 impl Focusable for Settings {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.base_url.focus_handle(cx)
+        match self.section {
+            Section::Models => self.model.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
     }
 }
 
 impl Settings {
-    pub fn new(models: Rc<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let saved = models.saved();
-        let address = saved.as_ref().map(|saved| saved.base_url.clone()).unwrap_or_default();
-        let hint = if saved.is_some() { "已保存，换服务时要重新填" } else { "本机服务可以不填" };
-        let base_url =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1").default_value(address));
-        let key = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(true));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型"));
-        let mut subscriptions: Vec<_> = [&base_url, &key]
-            .map(|input| {
-                cx.subscribe(input, |this, _, event: &InputEvent, cx| match event {
-                    // 地址或密钥变了，之前拉到的列表就不算数了
-                    InputEvent::Change => {
-                        this.connection = None;
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } if this.connection.is_none() => this.connect(cx),
-                    InputEvent::PressEnter { .. } => this.save(cx),
-                    _ => {}
-                })
-            })
-            .into();
-        subscriptions.push(cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()));
-        Self {
-            models,
-            saved,
-            base_url,
-            key,
-            search,
-            connection: None,
-            chosen: None,
-            vision: false,
-            busy: None,
-            error: None,
-            task: None,
-            _subscriptions: subscriptions,
-        }
-    }
-
-    pub fn connect(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        let request = self.models.list(self.base_url.read(cx).value().to_string(), &self.key.read(cx).value());
-        self.begin(Busy::Connecting, cx);
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.busy = None;
-                match result {
-                    Ok(connection) => {
-                        let last = this.saved.as_ref().map(|saved| saved.model.id.clone());
-                        let last = last.filter(|id| connection.models.iter().any(|model| model.id == *id));
-                        this.connection = Some(connection);
-                        this.chosen = None;
-                        if let Some(id) = last {
-                            this.choose(&id, cx);
-                        }
-                    }
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+    pub fn new(models: Rc<Models>, desktop: Desktop, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let model = cx.new(|cx| ModelForm::new(models, window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
+        let saved = cx.subscribe(&model, |_, _, _: &Done, cx| cx.emit(Done));
+        let filter = cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let query = search.read(cx).value().to_lowercase();
+                if let Some(section) = Section::GROUPS.iter().flat_map(|(_, items)| items.iter()).find(|s| s.matches(&query)) {
+                    this.select(*section, window, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    pub fn choose(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(model) = self.model(id) else { return };
-        // 用户以前选过的以用户的为准
-        self.vision = match &self.saved {
-            Some(saved) if saved.model.id == id => saved.vision,
-            _ => model.vision.unwrap_or(false),
-        };
-        self.chosen = Some(id.into());
-        cx.notify();
-    }
-
-    fn model(&self, id: &str) -> Option<&Listed> {
-        self.connection.as_ref()?.models.iter().find(|model| model.id == id)
-    }
-
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        let Some(model) = self.chosen.as_deref().and_then(|id| self.model(id)).cloned() else { return };
-        let Some(connection) = self.connection.clone() else { return };
-        let choice = Choice { connection, key: self.key.read(cx).value().to_string(), model, vision: self.vision };
-        let request = self.models.clone().save(choice);
-        self.begin(Busy::Saving, cx);
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.busy = None;
-                match result {
-                    Ok(()) => cx.emit(Done),
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    fn begin(&mut self, busy: Busy, cx: &mut Context<Self>) {
-        self.busy = Some(busy);
-        self.error = None;
-        cx.notify();
-    }
-
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_ref().map(|error| error.as_ref())
-    }
-
-    pub fn is_busy(&self) -> bool {
-        self.busy.is_some()
-    }
-
-    pub fn vision(&self) -> bool {
-        self.vision
-    }
-
-    pub fn connection(&self) -> Option<&Connection> {
-        self.connection.as_ref()
-    }
-
-    pub fn fields(&self) -> (&Entity<InputState>, &Entity<InputState>) {
-        (&self.base_url, &self.key)
-    }
-
-    fn list(&self, connection: &Connection, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let wanted = self.search.read(cx).value().trim().to_lowercase();
-        let shown = connection.models.iter().filter(|model| {
-            Some(&model.id) == self.chosen.as_ref() || format!("{} {}", model.id, model.name).to_lowercase().contains(&wanted)
+            }
+            cx.notify();
         });
+        let refresh = cx.observe_window_activation(window, |this, _, cx| {
+            if this.section == Section::Permissions {
+                cx.notify();
+            }
+        });
+        Self { model, desktop, section: Section::Models, search, focus: cx.focus_handle(), _subscriptions: vec![saved, filter, refresh] }
+    }
+
+    pub fn section(&self) -> &'static str {
+        self.section.label()
+    }
+
+    fn select(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = section;
+        self.search.update(cx, |input, cx| input.set_value("", window, cx));
+        self.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let query = self.search.read(cx).value().to_lowercase();
+        let row = |name: &'static str, icon: &'static str| {
+            h_flex()
+                .id(name)
+                .role(Role::Button)
+                .aria_label(name)
+                .h(px(34.))
+                .px_2()
+                .gap_2()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                .child(Icon::default().path(icon).size(px(16.)))
+                .child(name)
+        };
+        let mut links = v_flex().id("settings-links").flex_1().min_h_0().overflow_y_scroll().gap_1();
+        let mut empty = true;
+        for &(group, sections) in Section::GROUPS {
+            let mut visible = sections.iter().filter(|s| s.matches(&query)).peekable();
+            if visible.peek().is_none() {
+                continue;
+            }
+            empty = false;
+            links = links.child(div().mt_5().px_2().text_size(px(12.)).text_color(theme.muted_foreground).child(group));
+            for &section in visible {
+                links = links.child(
+                    row(section.label(), section.icon())
+                        .when(self.section == section, |s| s.bg(theme.foreground.opacity(0.075)).font_weight(FontWeight::MEDIUM))
+                        .on_click(cx.listener(move |this, _, window, cx| this.select(section, window, cx))),
+                );
+            }
+        }
         v_flex()
-            .id("models")
-            .max_h(px(220.))
-            .overflow_y_scroll()
-            .p_1()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
-            .children(shown.map(|model| {
-                let id = model.id.clone();
-                let selected = self.chosen.as_ref() == Some(&id);
-                v_flex()
-                    .id(ElementId::Name(id.clone().into()))
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme.accent))
-                    .when(selected, |this| this.bg(theme.primary).text_color(theme.primary_foreground))
-                    .child(div().truncate().child(model.name.clone()))
-                    .when(model.name != model.id, |this| {
-                        this.child(div().truncate().text_size(px(11.)).opacity(0.7).child(model.id.clone()))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(&id, cx)))
+            .w(px(232.))
+            .h_full()
+            .flex_shrink_0()
+            .px_3()
+            .child(drag_area("settings-traffic-lights").h(px(43.)))
+            .child(
+                row("返回应用", "icons/arrow-left.svg").font_weight(FontWeight::MEDIUM).on_click(cx.listener(|_, _, _, cx| cx.emit(Done))),
+            )
+            .child(div().mt_3().child(field::input(
+                &self.search,
+                |input| {
+                    input
+                        .prefix(Icon::default().path("icons/search.svg").size(px(15.)).text_color(theme.muted_foreground))
+                        .cleanable(true)
+                        .rounded_full()
+                },
+                window,
+                cx,
+            )))
+            .child(links.when(empty, |s| s.child(div().mt_5().px_2().text_color(theme.muted_foreground).child("没有匹配的设置"))))
+    }
+
+    fn permissions(&self, cx: &mut Context<Self>) -> Div {
+        let status = Permissions::current();
+        let theme = cx.theme().clone();
+        let row = |name, detail, allowed| {
+            h_flex()
+                .justify_between()
+                .gap_4()
+                .py_4()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(v_flex().gap_1().child(name).child(note(detail, cx)))
+                .child(div().flex_shrink_0().text_color(if allowed { theme.primary } else { theme.muted_foreground }).child(if allowed {
+                    "已允许"
+                } else {
+                    "未允许"
+                }))
+        };
+        v_flex()
+            .child(note("操作 Mac 上的桌面软件需要以下权限。仅使用网页应用时无需开启。", cx))
+            .child(heading("桌面软件", cx))
+            .child(row("辅助功能", "读取窗口中的控件，执行点击和输入。", status.accessibility))
+            .child(row("屏幕录制", "在工作台显示所选窗口的画面。", status.screen_recording))
+            .child(h_flex().mt_4().justify_end().when(!status.ready(), |s| {
+                s.child(Button::new("grant").label("前往系统设置").on_click(cx.listener(|this, _, _, cx| {
+                    PermissionGuide::start(this.desktop.clone(), cx);
+                })))
             }))
     }
+
+    fn shortcuts(&self, cx: &App) -> Div {
+        let mut page = v_flex().child(note("在工作台中使用以下快捷键。", cx));
+        for (group, rows) in [
+            (
+                "工作台",
+                &[("打开设置", "⌘ ,"), ("返回应用（设置中）", "Esc"), ("回到首页", "⌘ N"), ("显示或收起对话栏", "⌘ \\")]
+                    as &[(&str, &str)],
+            ),
+            (
+                "网页",
+                &[
+                    ("显示网址", "⌘ L"),
+                    ("后退", "⌘ ["),
+                    ("前进", "⌘ ]"),
+                    ("刷新", "⌘ R"),
+                    ("回到网页首页", "⇧ ⌘ H"),
+                    ("放大", "⌘ ="),
+                    ("缩小", "⌘ −"),
+                    ("自动大小", "⌘ 0"),
+                ],
+            ),
+        ] {
+            page = page.child(heading(group, cx));
+            for &(label, keys) in rows {
+                page = page.child(h_flex().justify_between().py_3().border_b_1().border_color(cx.theme().border).child(label).child(
+                    h_flex().gap_1().children(keys.split_whitespace().map(|key| {
+                        div()
+                            .min_w(px(26.))
+                            .text_center()
+                            .text_size(px(13.))
+                            .px_1()
+                            .py_0p5()
+                            .rounded(px(5.))
+                            .bg(cx.theme().muted)
+                            .child(key)
+                    })),
+                ));
+            }
+        }
+        page
+    }
+}
+
+fn compact(window: &Window) -> bool {
+    window.viewport_size().height < px(700.)
+}
+
+fn note(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_size(px(13.)).text_color(cx.theme().muted_foreground).child(text.into())
+}
+
+fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().mt_8().pb_3().border_b_1().border_color(cx.theme().border).font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(text.into())
 }
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let small = |text: String| div().text_size(px(12.)).text_color(theme.muted_foreground).child(text);
-        let intro = match &self.saved {
-            Some(saved) if !saved.supports_codex() => "已切换到 Codex，请选择支持 Responses API 的模型并重新试用。".into(),
-            Some(saved) => format!("Codex 正在使用 {}。所有应用共用这一个模型。", saved.model.name),
-            None => "Codex 需要支持 OpenAI Responses API 的服务。所有应用共用这一个模型。".into(),
+        let content = match self.section {
+            Section::Models => self.model.clone().into_any_element(),
+            Section::Permissions => self.permissions(cx).into_any_element(),
+            Section::Shortcuts => self.shortcuts(cx).into_any_element(),
         };
-        let connection = self.connection.clone();
-        let known = self.chosen.as_deref().and_then(|id| self.model(id)).map(|model| model.vision.is_some());
-        let button = match (&connection, self.busy) {
-            (Some(_), busy) => Button::new("save-model")
-                .label(if busy == Some(Busy::Saving) { "正在试用这个模型…" } else { "试用并保存" })
-                .disabled(busy.is_some() || self.chosen.is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-            (None, busy) => Button::new("connect")
-                .label(if busy == Some(Busy::Connecting) { "正在连接…" } else { "连接并拉取模型" })
-                .disabled(busy.is_some())
-                .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-        };
-        v_flex()
-            .gap_4()
-            .child(small(intro))
-            .child(v_flex().gap_1p5().child(small("Base URL".into())).child(field::input(&self.base_url, |input| input, window, cx)))
-            .child(v_flex().gap_1p5().child(small("API key".into())).child(field::input(&self.key, |input| input, window, cx)))
-            .when_some(connection, |this, connection| {
-                let count = connection.models.len();
-                this.child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(small(format!("默认模型（共 {count} 个）")))
-                        .when(count > SEARCH_FROM, |this| this.child(field::input(&self.search, |input| input, window, cx)))
-                        .child(self.list(&connection, cx)),
-                )
-            })
-            .when_some(known, |this, known| {
-                let hint = if known { "" } else { "没查到，请自己确认。" };
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .child(Checkbox::new("vision").label("这个模型能看图").checked(self.vision).on_click(cx.listener(
-                            |this, checked: &bool, _, cx| {
-                                this.vision = *checked;
-                                cx.notify();
-                            },
-                        )))
-                        .child(small(format!("{hint}能看图才会给它截图和按坐标点击的工具。"))),
-                )
-            })
-            .child(small("API key 存在系统钥匙串里，只发给上面这个地址。".into()))
-            .when_some(self.error.clone(), |this, error| this.child(div().text_color(theme.danger).child(error)))
-            .child(h_flex().justify_end().child(button.primary()))
+        h_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .bg(theme.sidebar)
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(Done);
+                }
+            }))
+            .child(self.sidebar(window, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(theme.popover)
+                    .rounded_l(px(14.))
+                    .border_l_1()
+                    .border_color(theme.border)
+                    .child(drag_area("settings-titlebar").h(px(40.)).flex_shrink_0())
+                    .child(
+                        v_flex().id(self.section.label()).flex_1().min_h_0().overflow_y_scroll().items_center().px_10().child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(720.))
+                                .flex_shrink_0()
+                                .when(!compact(window), |s| s.pt_6())
+                                .pb_8()
+                                .gap_2()
+                                .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(self.section.label()))
+                                .child(content),
+                        ),
+                    ),
+            )
     }
 }
