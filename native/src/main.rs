@@ -120,6 +120,7 @@ fn start(options: Options, cx: &mut App) -> anyhow::Result<()> {
         let bots = std::env::home_dir().expect("找不到用户目录").join(".grimaude/bots");
         store::Store::open_with_bots(&data, bots)?
     };
+    agent::configure_codex(store.codex_home());
     let keys = if testing && !options.keychain { Keys::memory() } else { Keys::Keychain };
     let models = Models::open(data.join("model.json"), keys)?;
     let home = agent::load_transcript(&store.home_dir())?;

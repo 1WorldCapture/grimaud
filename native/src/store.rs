@@ -105,13 +105,17 @@ impl Store {
         Ok(store)
     }
 
+    pub fn codex_home(&self) -> PathBuf {
+        self.bots.with_file_name("codex")
+    }
+
     pub fn bot_dir(&self, id: &str) -> PathBuf {
         self.bots.join(id)
     }
 
     fn prepare_bot(&self, id: &str) -> Result<()> {
         let dir = self.bot_dir(id);
-        if dir.is_symlink() || dir.join("skills").is_symlink() {
+        if dir.is_symlink() || dir.join("skills").is_symlink() || dir.join(".agents").is_symlink() || dir.join(".agents/skills").is_symlink() {
             bail!("助手目录不能是符号链接：{}", dir.display());
         }
         let mut builder = std::fs::DirBuilder::new();
@@ -121,6 +125,7 @@ impl Store {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
+        builder.create(dir.join(".agents/skills"))?;
         builder.create(dir.join("skills")).with_context(|| format!("创建助手目录 {}", dir.display()))
     }
 
@@ -258,6 +263,7 @@ impl Store {
     pub fn remove(&mut self, id: &str) -> Result<()> {
         // id 会拼进要删除的路径，只认列表里有的
         let Some(index) = self.apps.iter().position(|app| app.id == id) else { bail!("应用不存在") };
+        crate::agent::forget_thread(&self.bot_dir(id))?;
         let app = self.apps.remove(index);
         self.sync_dock();
         self.save_apps()?;

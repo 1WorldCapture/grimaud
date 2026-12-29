@@ -16,7 +16,7 @@
 
 目录设计参考 [ORCA 的服务商目录](https://github.com/Nethyric/orca/blob/main/src/core/catalog.js)。优先查询服务商的 `/models`，按对应地区的 [Models.dev](https://models.dev/) 快照补充上下文、视觉、工具和推理档位。服务商无法列举模型时，内置连接可使用离线目录。认证失败会提示检查密钥。自定义连接可以手填模型 ID，同名模型的目录记录一致时才补充能力。目录不提供请求地址，也不会收到用户的密钥。开发者可在 `native/` 执行 `node vendor/models-dev/update.mjs` 更新裁剪后的快照，或传入本地 api.json 路径。提交前检查目录差异和地区测试。
 
-Codex 始终使用 Responses。未单独设定推理强度的 Responses 连接直接访问服务商。其他请求通过[本机协议转换](../src/agent/bridge/mod.rs)注入推理参数或转换为 Chat Completions、Anthropic Messages、Gemini 流式接口。转换服务仅在本轮监听随机回环端口，使用一次性令牌，推理签名只在本轮内回传。
+Codex 始终使用 Responses。共享的[本机协议转换服务](../src/agent/bridge/mod.rs)监听随机回环端口，按进程令牌、Thread 和 Turn 核对请求，再发给本轮指定的模型连接。服务商密钥保留在 Grimaud，子进程只收到本机服务的随机令牌。服务支持 Responses、Chat Completions、Anthropic Messages 和 Gemini，推理签名限本轮使用。
 
 「测试模型」使用临时会话调用一次 `grimaud_probe` 并等待最终回复。测试不读取工作台数据，不执行应用操作，也不写入连接或密钥。「保存」只在本地校验并保存配置，不向服务商发送请求。密钥留空时保留原钥匙串条目。测试通过后再保存，才会将测试确认的工具能力写入配置。
 
@@ -24,24 +24,24 @@ Codex 始终使用 Responses。未单独设定推理强度的 Responses 连接�
 
 旧对话、记忆和技能保留。切换连接后，下一轮会从空的模型上下文开始，即便两条连接的地址相同。同一连接内更换模型时沿用近期上下文。每个助手只保存最近使用的连接上下文。界面上的聊天记录继续保留，应用内记忆和技能仍可由该应用助手按需读取。
 
-## Bot 的本地指令与技能
+## 共享进程与独立会话
 
-[Bot](../src/agent/bot.rs) 绑定应用、模型分配和本地目录。[运行时](../src/agent/runtime.rs) 接收当轮指令、工具和会话位置，交给 Codex App Server。工作台仍在主线程执行工具并处理授权。
+[运行时](../src/agent/codex/server.rs)按需启动一个 Codex App Server。正式环境的 `CODEX_HOME` 是 `~/.grimaude/codex/`。主助手的工作目录是 `~/.grimaude/bots/main/`，应用助手使用 `~/.grimaude/bots/<应用 ID>/`。使用 `--data` 时，上述目录都位于独立数据目录内。
 
-正式运行时，主助手使用 `~/.grimaude/bots/main/`，应用助手使用 `~/.grimaude/bots/<应用 ID>/`。应用 ID 可在数据目录的 `apps.json` 中查看。指定 `--data` 时，所有助手只使用该测试目录下的 `bots/`。每个 Bot 的对话、模型上下文、笔记和技能都随这个目录保存。程序启动时不从旧目录复制数据。图标、网页快照、浏览器登录和工作台设置仍由应用数据目录管理。
+每个 Bot 将工作目录作为 `cwd`。首次通过 `thread/start` 创建持久化会话，`codex/thread.json` 只记录 Thread ID 和模型连接标识。已加载的会话直接使用 `turn/start` 发送消息。进程重启或会话卸载后，先用 `thread/read` 核对目录和 ID，再通过 `thread/resume` 接续。Codex 保存会话、工具结果和上下文。工作台用 `transcript.json` 展示聊天记录和操作卡片。旧版本的界面记录仍然可见，升级时旧模型缓存不会导入新 Thread。
 
-每轮开始时，Grimaud 在内置指令之后追加本地 `AGENT.md` 和按路径排序的 `skills/*.md`、`skills/<技能名>/SKILL.md`。文件可选，保存后下一轮生效。只加载 UTF-8 普通文件，合计上限 64 KiB。文件内容会随请求发给所选模型服务，请勿写入凭证。目录中的文件无法注册额外工具。Codex 仍在临时目录中运行，避免加载本机其他项目的配置。
+## 原生技能
 
-记忆工具使用的 `notes.md` 对应 `memory/notes.md`，`skills/` 直接对应这个 Bot 的技能目录。清空对话会保留这些文件。移除应用会删除对应的 Bot 目录，包括用户自行放入其中的文件。
+- 在工作目录的 `AGENTS.md` 写长期指令。旧的 `AGENT.md` 是备用文件名。技能放在 `.agents/skills/<名称>/SKILL.md`，开头使用带 `name` 和 `description` 的 YAML 元数据。
+- 每轮开始前调用 `skills/list`，为当前目录指定 `forceReload`，让 Codex 刷新技能目录。默认提供名称、描述和路径，正文按需载入。用 `$技能名` 显式调用时，Codex 将选中技能的内容加入会话。模型也可以通过受限的 `memory_read` 读取当前助手技能目录中的 Markdown 文件。旧 `skills/*.md` 仍可通过记忆工具访问。不要给助手开放通用文件或命令执行工具。
+- 主助手的添加应用技能仅在主助手目录缺少该文件时写入。X Package 使用[独立的 Rust 安装器](../packages/x/README.md)。技能无法改变宿主授权的工具清单。
 
-## 一轮任务
+## 工具、停止与清理
 
-1. [Agent::work](../src/agent/mod.rs) 在后台加载这个 Bot 的指令和技能，按角色和模型视觉能力选择工具。主助手只包含应用管理和自己的记忆工具。网页、桌面助手只获得各自的操作和记忆工具。
-2. Tokio 后台任务为本轮创建临时工作目录和独立的 Codex 配置。子进程只接收必要的环境变量。禁用通用命令、看图、联网搜索、浏览器、插件和子助手等能力。启动时校验版本，使用 `experimentalApi`、`dynamicTools` 和 `experimentalRawEvents`。
-3. 每轮用 `thread/start` 创建临时线程，按需用 `thread/inject_items` 装入本应用的历史，再发 `turn/start`。使用临时线程有两个原因。持久化的 Codex 日志会保存截图，且固定版本的 `thread/resume` 无法重新启用排序所需的原始事件。
-4. 同一批 `item/tool/call` 请求可能乱序到达。按 `rawResponseItem/completed` 中的模型输出顺序和调用 ID 配对，核对线程、轮次和工具白名单。由 GPUI 主线程依次执行，每轮最多 80 次工具调用。继续沿用网页主机检查、桌面操作授权和换窗确认。工具返回的文字和图片在本轮内交给模型，界面只显示脱敏预览。
-5. [Sewana 对话层](../src/agent/conversation.rs) 接收文字分片、完成消息及工具状态。停止时撤销等待中的授权、停止分派新操作，活动轮次发送 `turn/interrupt`。无响应时结束本轮子进程，已经发出的外部操作无法撤销。
-6. `transcript.json` 保存界面历史。每个助手分别用 `codex/session.json` 保留近期问答及已完成的工具调用和结果摘要，按完整轮次裁剪，省略截图。清空对话会删除这两份历史与旧模型日志，保留记忆和技能。移除应用则连同其记忆和技能一起删除，保留共用的浏览器登录数据。
+1. App Server 的单个读取循环按请求 ID 分发回复，按 Thread ID 分发事件。各 Bot 再核对 Turn ID 和工具权限。网页、桌面和应用管理工具继续在 GPUI 主线程执行。
+2. 0.177.4 恢复 Thread 后不再提供原始响应事件。本机转换服务在转发模型响应时记录函数调用的顺序，按调用 ID 配对可能乱序抵达的工具请求。每轮最多 80 次操作。
+3. 截图工具只向 Codex 返回本轮随机标记。本机转换服务仅在送往视觉模型的工具结果中还原图片，本轮结束或取消时清除内存中的映射。Codex 的会话日志可能包含工具参数、网页文字和模型描述的图片内容。工作台的网页预览快照另行管理。
+4. 停止使用 `turn/interrupt`，不关闭共享进程。清空对话或移除应用时用 `thread/delete` 删除对应会话。清空保留指令、技能和记忆，移除应用会删除整个 Bot 工作目录。两种操作都保留共用的浏览器登录数据。
 
 ## 验证和升级
 
@@ -54,9 +54,10 @@ cargo check --locked --no-default-features --features dox
 ./pack.sh
 node test/home.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/threads.mjs dist/Grimaud.app
 node test/providers.mjs dist/Grimaud.app
 ```
 
 桌面测试需要辅助功能和屏幕录制授权，会打开临时 TextEdit 文稿并切换到 Finder。具备条件后执行 `node test/desktop.mjs dist/Grimaud.app`。
 
-动态工具和原始事件接口仍为实验性。升级前用 `codex app-server generate-json-schema --experimental --out <目录>` 对比协议，同步更新打包脚本、运行时版本检查和 SDK 验证脚本。核对实际模型请求里的工具清单，特别检查 V1 子助手、命令行和本地图片工具是否仍关闭。随包的许可证和声明来自 [Codex 0.177.4](https://github.com/openai/codex/tree/rust-v0.177.4)。
+动态工具接口仍为实验性。升级时还要验证回环请求的 Thread 和 Turn 标识。升级前用 `codex app-server generate-json-schema --experimental --out <目录>` 对比协议，同步更新打包脚本、运行时版本检查和 SDK 验证脚本。核对实际模型请求里的工具清单，特别检查 V1 子助手、命令行和本地图片工具是否仍关闭。随包的许可证和声明来自 [Codex 0.177.4](https://github.com/openai/codex/tree/rust-v0.177.4)。

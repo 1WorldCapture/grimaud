@@ -33,6 +33,7 @@ pub(super) struct Turn {
 }
 
 pub(super) fn reset(state: &Path) -> Result<()> {
+    codex::forget(state)?;
     let session = state.join("codex");
     if session.try_exists()? {
         std::fs::remove_dir_all(session)?;
@@ -44,6 +45,6 @@ pub(super) fn start(context: Context, ready: Ready, text: String, cancel: Cancel
     let (calls, incoming) = async_channel::unbounded();
     let (events, updates) = mpsc::unbounded_channel();
     let request = codex::Request { ready, prompt: context.instructions, tools: context.tools, text, calls, events, cancel };
-    let worker = RUNTIME.spawn(async move { request.run(&context.state.join("codex")).await });
+    let worker = RUNTIME.spawn(async move { request.run(&context.state, false).await });
     Turn { calls: incoming, updates, worker }
 }

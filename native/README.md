@@ -4,6 +4,8 @@
 
 关于应用、Bot、共享运行时和后续分发方式的取舍，见 [Grimaud 的 Bot 与应用](docs/bots.md)。
 
+要给已有的 X 网页 Bot 安装搜索、公开内容读取和起草发布技能，见 [X Package 手动安装说明](packages/x/README.md)。
+
 ## 目录
 
 - `src/`：应用。`shell` 是整个窗口（`shell/dock` 是左边的应用栏，`dock` 是它的排列和分组），`web` 是网页面板，`chat` 是对话栏和主对话，`policy` 是网址规则，`field` 让系统和语音输入软件认得出输入框，`store` 存应用列表和布局，`agent/` 是每个应用的 agent 和它的工具（`agent/home` 是主对话的，用来添加应用；怎么添加写在 `agent/skills/add-app.md`，改做法改它就行），`desktop`、`desktop_panel`、`capture` 是桌面软件的后台操作和实时画面，`guide` 是授权悬浮窗
@@ -41,7 +43,7 @@
 
 `src/chat.rs` 为每个会话创建一个 `sewana_ui::ChatView`，由组件渲染欢迎页、消息列表、流式 Markdown、工具卡片和输入框。工作台提供标题栏、应用卡片、设置入口、链接检查和 macOS 输入框辅助功能。组件通过 `ChatEvent` 发起发送、停止和授权操作。授权请求可能早于模型调用，所以单独显示在输入框上方，并按请求 ID 校验回答。
 
-磁盘仍使用 `transcript.json` 保存完成的消息，用各助手的 `codex/session.json` 保存近期模型上下文。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
+磁盘仍使用 `transcript.json` 保存完成的消息，每个 Bot 的 `codex/thread.json` 记录对应的原生 Thread 和模型连接，Codex 在共享目录管理会话历史。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
 
 打开旧对话时，`src/agent/tool_preview.rs` 从同一目录的 `session.json` 恢复可核对的工具返回值。用户消息必须在两边各出现一次，工具摘要和顺序一致，再按调用 ID 和工具名找返回值。缺少上下文或对应关系不明确时保留“历史”标记。打开时只在内存中恢复，随下次正常保存写入，不会重跑工具。
 
@@ -80,6 +82,8 @@ node test/check.mjs dist/Grimaud.app
 node test/session.mjs dist/Grimaud.app
 node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/threads.mjs dist/Grimaud.app
+node test/x-package.mjs dist/Grimaud.app
 node test/providers.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
@@ -87,6 +91,8 @@ node test/dashboard.mjs dist/Grimaud.app
 node test/field.mjs dist/Grimaud.app     # 会短暂到前台
 node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 ```
+
+`x-package.mjs` 复用 Node.js 集成测试框架，在临时目录用 Rust 安装 X Package，再通过真实 Codex App Server 和模拟模型检查跨站授权、读取公开帖子和返回 X。需要能访问 FxTwitter，无需登录个人账号。
 
 调试时一定要带 `--data`，否则用的是正式数据。
 

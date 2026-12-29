@@ -4,6 +4,7 @@ mod ax_tree;
 mod bot;
 mod bridge;
 mod codex;
+pub(crate) use codex::{configure as configure_codex,forget as forget_thread};
 mod conversation;
 mod home;
 mod keys;
