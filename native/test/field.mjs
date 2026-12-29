@@ -23,6 +23,7 @@ try {
   await field(({ value, selected }) => value === "你好👍" && selected[0] === 4, "内容和光标跟着变");
   console.log("✓ 对话的输入框认得出，内容和光标都对");
   await app.send("settings");
+  await app.send("click 85 105");
   await field(({ role }) => role === "AXTextField", "设置里的输入框");
   console.log("✓ 设置里的输入框认得出");
 } finally {

@@ -150,7 +150,7 @@ impl Settings {
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(filter) = self.active_filter(window, cx) {
             filter.update(cx, |input, cx| input.set_value("", window, cx));
-        } else if self.section == Section::Models && self.model.read(cx).editing_provider() {
+        } else if self.section == Section::Models && self.model.read(cx).preset_id().is_some() {
             self.model.update(cx, |form, cx| form.return_to_list(window, cx));
         } else {
             cx.emit(Done);

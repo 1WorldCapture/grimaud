@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openApp, startSite, until } from "./lib.mjs";
@@ -23,6 +23,7 @@ try {
   await send("type draft");
   await send(`click 36 ${(await status()).size[1] - 26}`);
   assert.equal((await page()).section, "模型服务商");
+  assert.equal((await page()).providerForm, false, "首次进入也显示卡片");
   await send("click 70 60");
   assert.equal(await page(), null);
   await send("type 1");
@@ -71,16 +72,65 @@ try {
   await send("resize 1200 840");
   await until(async () => (await status()).size.join() === "1200,840", "设置窗口");
   await send("key cmd-,");
-  await send("connect " + model.url + " test-key");
-  await until(async () => (await page()).models === modelCount, "拉取模型");
-  await send("choose see-all");
-  await send("save");
-  await until(async () => !(await page()), "保存初始连接");
-  await send("key cmd-,");
-  assert.equal((await page()).providerForm, false);
-  await send("click 1002 242");
+  const presets = [
+    "openai", "anthropic", "google", "deepseek", "kimi-code-plan-cn", "moonshotai-cn", "zhipuai", "minimax-cn", "openrouter",
+  ];
+  for (const [index, preset] of presets.entries()) {
+    await send(`click ${475 + 244 * (index % 3)} ${200 + 119 * Math.floor(index / 3)}`);
+    assert.equal((await page()).preset, preset);
+    await send("key escape");
+    assert.equal((await page()).providerForm, false);
+  }
+  console.log("✓ 九张内置卡片分别打开正确的服务商，Esc 返回卡片页");
+
+  await send("click 963 319");
+  await send("click 510 229");
+  await send("click 513 284");
+  assert.equal((await page()).preset, "moonshotai");
+  await send("key escape");
+  await send("click 475 440");
+  await send("click 510 229");
+  await send("click 513 284");
+  assert.equal((await page()).preset, "zai");
+  await send("click 600 229");
+  await send("click 600 284");
+  assert.equal((await page()).preset, "zai-coding-plan");
+  await send("click 510 229");
+  await send("click 513 259");
+  assert.equal((await page()).preset, "zhipuai-coding-plan");
+  await send("key escape");
+  console.log("✓ Moonshot 和智谱可切换国际版，智谱切回中国大陆时保留 Coding Plan");
+
+  async function addCustom(x, name, choice) {
+    await send(`click ${x} 610`);
+    assert.equal((await page()).preset, "custom");
+    await send("type " + model.url);
+    await send("click 600 228");
+    await send("type " + name);
+    await send("click 600 344");
+    await send("type test-key");
+    await send("click 1040 344");
+    await until(async () => (await page()).models === modelCount, "从自定义地址获取模型");
+    await send("choose " + choice);
+    await send("save");
+    await until(async () => !(await page()), "保存连接 " + name);
+    await send("key cmd-,");
+  }
+  await addCustom(475, "work", "see-all");
+  await addCustom(719, "personal", "text-only");
+  const saved = await readFile(join(data, "model.json"), "utf8");
+  assert.ok(!saved.includes("test-key"));
+  assert.deepEqual(JSON.parse(saved).providers.map(p => [p.name, p.baseUrl]), [
+    ["work", model.url + "/v1"], ["personal", model.url + "/v1"],
+  ]);
+  await send("click 719 610");
+  assert.equal((await page()).vision, false);
+  await send("key escape");
+  await send("click 475 610");
+  assert.equal((await page()).vision, true);
   assert.equal((await page()).providerForm, true);
-  await send("click 650 477");
+  console.log("✓ 从卡片添加两个同地址的自定义服务商，按名称独立管理模型");
+  await send("click 650 507");
   await send("type sample");
   assert.equal((await page()).filtered, true, "已过滤试用模型");
   await send("key escape");
@@ -117,9 +167,9 @@ try {
   console.log("✓ 模型管理先清除筛选，保留当前分类");
 
   await send("key cmd-,");
-  await send("click 1020 167");
+  await send("click 475 440");
   assert.equal((await page()).providerForm, true);
-  await send("click 510 159");
+  await send("click 510 229");
   await send("key escape");
   assert.equal((await page()).providerForm, true, "下拉菜单先消耗 Esc");
   await send("key escape");

@@ -272,9 +272,10 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                 settings.update(cx, |settings, cx| match command {
                     "connect" => {
                         let (url, key) = rest.split_once(' ').unwrap_or((rest, ""));
-                        if !settings.editing_provider() {
-                            let first = settings.models.snapshot().providers.into_iter().next();
-                            settings.edit(first, true, window, cx);
+                        if settings.preset_id() != Some("custom") {
+                            let first = settings.models.snapshot().providers.into_iter().find(|p| p.preset == "custom");
+                            let editing = first.is_some();
+                            settings.edit(Some(first.unwrap_or_else(|| Provider::new("custom"))), editing, window, cx);
                         }
                         let (url_field, key_field) = settings.fields();
                         let (url_field, key_field) = (url_field.clone(), key_field.clone());
@@ -347,7 +348,8 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
             json!({
                 "section": page.section(),
                 "filtered": page.active_filter(window, cx).is_some(),
-                "providerForm": settings.editing_provider(),
+                "providerForm": settings.preset_id().is_some(),
+                "preset": settings.preset_id(),
                 "busy": settings.is_busy(),
                 "error": settings.error(),
                 "vision": settings.vision(),

@@ -1,4 +1,6 @@
 //! Manage connections without committing drafts or forwarding one account's key to another.
+mod cards;
+
 use super::{Done, heading, menu, note};
 use crate::agent::models::{Api, Connection, Listed, Models, Provider, catalog, normalize};
 use crate::field;
@@ -52,7 +54,7 @@ impl Focusable for ModelForm {
 
 impl ModelForm {
     pub fn new(models: Rc<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：工作账号").default_value("自定义"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：工作账号"));
         let base_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/v1"));
         let key = cx.new(|cx| InputState::new(window, cx).placeholder("保存在系统钥匙串中").masked(true));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型"));
@@ -73,10 +75,9 @@ impl ModelForm {
                 this.add_manual(window, cx);
             }
         }));
-        let draft = models.snapshot().providers.is_empty().then(|| Provider::new("custom"));
         Self {
             models,
-            draft,
+            draft: None,
             editing: false,
             name,
             base_url,
@@ -137,7 +138,9 @@ impl ModelForm {
     fn provider(&self, cx: &App) -> Option<Provider> {
         let mut p = self.draft.clone()?;
         p.name = self.name.read(cx).value().trim().to_string();
-        p.base_url = self.base_url.read(cx).value().trim().to_string();
+        if p.preset == "custom" {
+            p.base_url = self.base_url.read(cx).value().trim().to_string();
+        }
         Some(p)
     }
 
@@ -229,6 +232,11 @@ impl ModelForm {
         p.base_url = c.base_url.clone();
         p.preferred = id.clone();
         p.models = c.models.clone();
+        if p.name.is_empty() {
+            self.error = Some("请填写连接名称".into());
+            cx.notify();
+            return;
+        }
         let Some(m) = p.models.iter_mut().find(|m| m.id == *id) else { return };
         m.enabled = true;
         m.vision = Some(self.vision);
@@ -262,8 +270,8 @@ impl ModelForm {
     pub fn connection(&self) -> Option<&Connection> {
         self.connection.as_ref()
     }
-    pub fn editing_provider(&self) -> bool {
-        self.draft.is_some()
+    pub fn preset_id(&self) -> Option<&str> {
+        self.draft.as_ref().map(|p| p.preset.as_str())
     }
 
     pub fn fields(&self) -> (&Entity<InputState>, &Entity<InputState>) {
@@ -307,66 +315,77 @@ impl ModelForm {
             }))
     }
 
-    fn accounts(&self, cx: &mut Context<Self>) -> Div {
-        let providers = self.models.snapshot().providers;
-        let theme = cx.theme().clone();
-        v_flex()
-            .track_focus(&self.focus)
-            .gap_3()
-            .child(note("可以添加多个账号，密钥分别保存在 Mac 钥匙串中。", cx))
-            .child(
-                h_flex().mt_4().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child("已添加的连接")).child(
-                    Button::new("new-provider")
-                        .primary()
-                        .label("＋ 添加服务商")
-                        .on_click(cx.listener(|this, _, window, cx| this.edit(Some(Provider::new("custom")), false, window, cx))),
-                ),
-            )
-            .children(providers.into_iter().map(|p| {
-                let id = p.id.clone();
-                let detail = format!("{}  ·  {} 个模型", catalog::find(&p.preset).label, p.models.len());
-                h_flex()
-                    .gap_3()
-                    .py_4()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(p.name.clone()))
-                            .child(note(detail, cx).truncate())
-                            .child(note(p.base_url.clone(), cx).truncate()),
-                    )
-                    .child(
-                        Button::new(ElementId::Name(format!("edit-{id}").into()))
-                            .label("管理")
-                            .on_click(cx.listener(move |this, _, window, cx| this.edit(Some(p.clone()), true, window, cx))),
-                    )
-                    .child(Button::new(ElementId::Name(format!("remove-{id}").into())).ghost().label("移除").on_click(cx.listener(
-                        move |_, _, window, cx| {
-                            let answer = window.prompt(
-                                PromptLevel::Warning,
-                                "移除此连接及其密钥？",
-                                Some("聊天记录将保留。移除最后一个连接后需要重新设置模型。"),
-                                &["移除", "取消"],
-                                cx,
-                            );
-                            let id = id.clone();
-                            cx.spawn(async move |this, cx| {
-                                if answer.await == Ok(0) {
-                                    this.update(cx, |this, cx| {
-                                        this.error = this.models.remove(&id).err().map(|e| e.to_string());
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }
-                            })
-                            .detach();
-                        },
-                    )))
-            }))
+    fn add(&mut self, preset: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut p = Provider::new(preset);
+        if preset == "custom" {
+            p.name.clear();
+        } else {
+            let providers = self.models.snapshot().providers;
+            let mut number = 2;
+            while providers.iter().any(|other| other.name == p.name) {
+                p.name = format!("{} {number}", catalog::find(preset).label);
+                number += 1;
+            }
+        }
+        self.edit(Some(p), false, window, cx);
+    }
+
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.draft else { return };
+        let id = p.id.clone();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("移除「{}」及其密钥？", p.name),
+            Some("聊天记录将保留。移除最后一个连接后需要重新设置模型。"),
+            &["移除", "取消"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |this, window, cx| {
+                    let result = this.models.remove(&id);
+                    if this.models.snapshot().provider(&id).is_none() {
+                        this.return_to_list(window, cx);
+                    }
+                    this.error = result.err().map(|e| e.to_string());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn account_menu(&self, brand: &cards::Brand, current: &Provider, cx: &Context<Self>) -> AnyElement {
+        let mut accounts = self
+            .models
+            .snapshot()
+            .providers
+            .into_iter()
+            .filter(|p| cards::brand(&p.preset).is_some_and(|b| b.id == brand.id))
+            .map(|p| (p.name.clone(), Some(p.id.clone()), p.id == current.id))
+            .collect::<Vec<_>>();
+        let preset = catalog::find(&current.preset).id;
+        if accounts.len() <= 1 {
+            return Button::new("add-account")
+                .label("＋ 添加账号")
+                .disabled(self.is_busy())
+                .on_click(cx.listener(move |this, _, window, cx| this.add(preset, window, cx)))
+                .into_any_element();
+        }
+        accounts.push(("＋ 添加账号".into(), None, false));
+        menu("account", current.name.clone(), accounts, self.is_busy(), cx, move |this, id, window, cx| {
+            if let Some(id) = id {
+                if this.draft.as_ref().is_some_and(|p| p.id == id) {
+                    return;
+                }
+                if let Some(p) = this.models.snapshot().provider(&id) {
+                    this.edit(Some(p.clone()), true, window, cx);
+                }
+            } else {
+                this.add(preset, window, cx);
+            }
+        })
     }
 }
 
@@ -374,65 +393,92 @@ impl Render for ModelForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let error = || self.error.clone().map(|e| div().text_color(theme.danger).child(e));
-        let Some(p) = self.draft.as_ref() else { return self.accounts(cx).children(error()) };
+        let Some(p) = self.draft.as_ref() else { return self.cards(window, cx).children(error()) };
         let preset = catalog::find(&p.preset);
         let busy = self.busy.is_some();
         let saving = self.busy == Some(Busy::Saving);
         let family = catalog::family(&p.preset);
-        let options = catalog::PRESETS
-            .iter()
-            .filter_map(|item| {
-                let group = catalog::family(item.id);
-                if group.is_some_and(|f| f.international == item.id) {
-                    return None;
-                }
-                let active = item.id == p.preset || group.is_some_and(|f| f.international == p.preset);
-                Some((group.map_or(item.label, |f| f.name).to_string(), if active { preset.id } else { item.id }, active))
-            })
-            .collect();
+        let brand = cards::brand(&p.preset);
+        let custom = brand.is_none();
         let select_preset = |this: &mut Self, id: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             if !this.editing && this.draft.as_ref().is_none_or(|p| p.preset != id) {
-                this.edit(Some(Provider::new(id)), false, window, cx);
+                this.add(id, window, cx);
             }
         };
-        let row = |label: &'static str| h_flex().gap_3().child(div().w(px(112.)).flex_shrink_0().child(label));
-        let custom = p.preset == "custom";
+        let row = |label: &'static str| h_flex().gap_3().child(div().w(px(100.)).flex_shrink_0().child(label));
         let mut view = v_flex()
             .gap_3()
             .child(
                 h_flex()
                     .justify_between()
-                    .child(note(
-                        if self.editing {
-                            "更新密钥或模型。更换地区、地址或协议请新建连接。"
-                        } else {
-                            "每个地区和账号使用独立的连接。"
-                        },
-                        cx,
-                    ))
                     .child(
                         Button::new("accounts")
                             .ghost()
+                            .icon(Icon::default().path("icons/arrow-left.svg"))
                             .label("返回列表")
                             .disabled(saving)
                             .on_click(cx.listener(|this, _, window, cx| this.return_to_list(window, cx))),
-                    ),
-            )
-            .child(
-                row("服务商")
-                    .child(menu("provider", family.map_or(preset.label, |f| f.name), options, self.editing || saving, cx, select_preset))
-                    .when_some(family, |s, f| {
-                        let cn = f.mainland == p.preset;
-                        let regions = vec![("中国大陆".into(), f.mainland, cn), ("国际".into(), f.international, !cn)];
-                        s.child(menu("region", if cn { "中国大陆" } else { "国际" }, regions, self.editing || saving, cx, select_preset))
-                    })
+                    )
                     .when(!preset.console.is_empty(), |s| {
                         s.child(Button::new("console").ghost().label("获取密钥 ↗").on_click(move |_, _, cx| cx.open_url(preset.console)))
                     }),
             )
-            .child(row("连接名称").child(div().flex_1().min_w_0().child(field::input(&self.name, |i| i.disabled(saving), window, cx))))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .py_3()
+                    .mb_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .when_some(brand, |s, b| s.child(b.logo(cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(18.))
+                            .child(brand.map_or("自定义服务商", |b| b.title())),
+                    )
+                    .when_some(brand.filter(|_| self.editing), |s, b| s.child(self.account_menu(b, p, cx))),
+            )
+            .when_some(family, |s, f| {
+                let cn = f.mainland == p.preset;
+                let regions = vec![("中国大陆".into(), f.mainland, cn), ("国际".into(), f.international, !cn)];
+                let mut line = row("服务地区").child(menu(
+                    "region",
+                    if cn { "中国大陆" } else { "国际" },
+                    regions,
+                    self.editing || saving,
+                    cx,
+                    select_preset,
+                ));
+                if brand.is_some_and(|b| b.id == "zhipuai") {
+                    let coding = f.mainland == "zhipuai-coding-plan";
+                    let plans = vec![
+                        ("标准 API".into(), if cn { "zhipuai" } else { "zai" }, !coding),
+                        ("Coding Plan".into(), if cn { "zhipuai-coding-plan" } else { "zai-coding-plan" }, coding),
+                    ];
+                    line = line.child(menu(
+                        "plan",
+                        if coding { "Coding Plan" } else { "标准 API" },
+                        plans,
+                        self.editing || saving,
+                        cx,
+                        select_preset,
+                    ));
+                }
+                s.child(line)
+            })
+            .when(custom || self.editing || p.name != preset.label, |s| {
+                s.child(row("连接名称").child(div().flex_1().min_w_0().child(field::input(&self.name, |i| i.disabled(saving), window, cx))))
+            })
             .when(custom, |s| {
-                s.child(row("接口协议").child(menu(
+                s.child(row("Base URL").child(div().flex_1().min_w_0().child(field::input(
+                    &self.base_url,
+                    |i| i.disabled(self.editing || saving),
+                    window,
+                    cx,
+                ))))
+                .child(row("接口协议").child(menu(
                     "protocol",
                     p.api.label(),
                     [Api::Responses, Api::Chat, Api::Messages, Api::Gemini].map(|api| (api.label().to_string(), api, api == p.api)).into(),
@@ -446,12 +492,6 @@ impl Render for ModelForm {
                     },
                 )))
             })
-            .child(row("Base URL").child(div().flex_1().min_w_0().child(field::input(
-                &self.base_url,
-                |i| i.disabled(!custom || self.editing || saving),
-                window,
-                cx,
-            ))))
             .child(
                 row(if self.editing { "新 API Key" } else { "API Key" })
                     .child(div().flex_1().min_w_0().child(field::input(&self.key, |i| i.disabled(saving), window, cx)))
@@ -462,7 +502,7 @@ impl Render for ModelForm {
                             .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
                     ),
             )
-            .when(self.editing, |s| s.child(note("密钥留空沿用原值。", cx)))
+            .when(self.editing, |s| s.child(note("密钥留空沿用原值。更换地址或地区请新建连接。", cx)))
             .child(
                 row("手动添加").child(div().flex_1().min_w_0().child(field::input(&self.manual, |i| i.disabled(busy), window, cx))).child(
                     Button::new("manual")
@@ -488,16 +528,28 @@ impl Render for ModelForm {
                     ))
                 });
         }
-        view.children(error()).when(self.connection.is_some(), |s| {
-            s.child(
-                h_flex().justify_between().gap_3().child(note("试用会调用一次测试工具。成功后启用此模型。", cx)).child(
-                    Button::new("save-model")
-                        .primary()
-                        .label(if saving { "试用中…" } else { "试用并保存" })
-                        .disabled(busy || self.chosen.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                ),
-            )
-        })
+        view.children(error())
+            .when(self.connection.is_some(), |s| {
+                s.child(
+                    h_flex().justify_between().gap_3().child(note("试用会调用一次测试工具。成功后启用此模型。", cx)).child(
+                        Button::new("save-model")
+                            .primary()
+                            .label(if saving { "试用中…" } else { "试用并保存" })
+                            .disabled(busy || self.chosen.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    ),
+                )
+            })
+            .when(self.editing, |s| {
+                s.child(
+                    h_flex().mt_4().pt_3().border_t_1().border_color(theme.border).child(
+                        Button::new("remove-provider")
+                            .ghost()
+                            .disabled(busy)
+                            .child(div().text_color(theme.danger).child("移除连接"))
+                            .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))),
+                    ),
+                )
+            })
     }
 }
