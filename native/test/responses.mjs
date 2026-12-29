@@ -10,7 +10,7 @@ export function lastText({ input }) {
     .flatMap(({ output }) => typeof output === "string" ? [output] : output.map((part) => part.text).filter(Boolean)).join("\n");
 }
 
-async function stream(response, blocks, id) {
+export async function stream(response, blocks, id) {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const send = (name, fields) => {
     const type = "response." + name;
@@ -46,11 +46,13 @@ async function stream(response, blocks, id) {
   response.end();
 }
 
-export async function startFakeModel() {
+export async function startFakeModel(extraModels = []) {
   const requests = [];
+  let requestCount = 0;
   let script = [];
   let failure;
   const server = createServer(async (request, response) => {
+    requestCount++;
     let raw = "";
     for await (const chunk of request) raw += chunk;
     if (request.headers.authorization !== "Bearer test-key") {
@@ -58,12 +60,15 @@ export async function startFakeModel() {
     }
     if (request.method === "GET" && request.url === "/v1/models") {
       const data = [{ id: "text-only", architecture: { input_modalities: ["text"] } },
-        { id: "see-all", name: "全能", architecture: { input_modalities: ["text", "image"] } }];
+        { id: "see-all", name: "全能", architecture: { input_modalities: ["text", "image"] } }, ...extraModels];
       return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data }));
     }
     if (request.method !== "POST" || request.url !== "/v1/responses") return response.writeHead(404).end();
     const body = JSON.parse(raw);
-    if (body.input.at(-1)?.content?.[0]?.text === "回复 OK") return stream(response, [say("OK")], "probe");
+    if (body.tools?.some(t => t.name === "grimaud_probe")) {
+      const called = body.input.some(t => t.type === "function_call_output");
+      return stream(response, [called ? say("OK") : tool("grimaud_probe")], called ? "confirmed" : "probe");
+    }
     requests.push(body);
     try {
       const step = script.shift();
@@ -79,6 +84,7 @@ export async function startFakeModel() {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`, requests,
+    get requestCount() { return requestCount; },
     play: (steps) => { script = [...steps]; },
     check: () => { if (failure) { const error = failure; failure = null; throw error; } },
     close: () => { server.close(); server.closeAllConnections(); },

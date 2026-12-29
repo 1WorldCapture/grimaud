@@ -539,12 +539,7 @@ impl WebPanel {
             .border_color(theme.border)
             .bg(theme.popover)
             .shadow_lg()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.hide_bar(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(crate::navigation::on_back(cx, Self::hide_bar))
             .child(button("back", "icons/arrow-left.svg", "后退", Command::Back).disabled(!back))
             .child(button("forward", "icons/arrow-right.svg", "前进", Command::Forward).disabled(!forward))
             .child(if loading {

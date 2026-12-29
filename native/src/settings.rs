@@ -1,6 +1,13 @@
 //! Window-level settings navigation. Each page keeps its own state.
 
 mod model;
+mod routing;
+use gpui_kit::component::{
+    Disableable as _,
+    checkbox::Checkbox,
+    menu::{DropdownMenu as _, PopupMenuItem},
+};
+use routing::Routing;
 
 use std::rc::Rc;
 
@@ -18,6 +25,7 @@ use crate::agent::models::Models;
 use crate::desktop::{Desktop, Permissions};
 use crate::field;
 use crate::guide::PermissionGuide;
+use crate::navigation::on_back;
 use crate::shell::drag_area;
 use model::ModelForm;
 
@@ -26,16 +34,21 @@ pub struct Done;
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Models,
+    Management,
+    Routes,
     Permissions,
     Shortcuts,
 }
 
 impl Section {
-    const GROUPS: &[(&str, &[Self])] = &[("助手", &[Self::Models]), ("应用", &[Self::Permissions, Self::Shortcuts])];
+    const GROUPS: &[(&str, &[Self])] =
+        &[("助手", &[Self::Models, Self::Management, Self::Routes]), ("应用", &[Self::Permissions, Self::Shortcuts])];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Models => "模型服务",
+            Self::Models => "模型服务商",
+            Self::Management => "模型管理",
+            Self::Routes => "对话模型",
             Self::Permissions => "系统权限",
             Self::Shortcuts => "键盘快捷键",
         }
@@ -44,6 +57,8 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Self::Models => "icons/boxes.svg",
+            Self::Management => "icons/list.svg",
+            Self::Routes => "icons/messages-square.svg",
             Self::Permissions => "icons/shield-check.svg",
             Self::Shortcuts => "icons/keyboard.svg",
         }
@@ -51,7 +66,11 @@ impl Section {
 
     fn matches(self, query: &str) -> bool {
         let tags = match self {
-            Self::Models => "codex openai responses api key base url 地址 密钥 连接 看图 视觉",
+            Self::Models => {
+                "codex openai responses api key base url 地址 密钥 连接 google anthropic deepseek kimi moonshot 智谱 glm zai 国际 中国大陆 地区 minimax openrouter 自定义"
+            }
+            Self::Management => "看图 视觉 启用 工具 上下文",
+            Self::Routes => "推理 主对话 应用默认 强度",
             Self::Permissions => "辅助功能 屏幕录制 截图 桌面软件 授权 隐私",
             Self::Shortcuts => "快捷方式 工作台 网页 对话栏 缩放 shortcut",
         };
@@ -61,6 +80,7 @@ impl Section {
 
 pub struct Settings {
     pub model: Entity<ModelForm>,
+    routing: Entity<Routing>,
     desktop: Desktop,
     section: Section,
     search: Entity<InputState>,
@@ -80,7 +100,9 @@ impl Focusable for Settings {
 }
 
 impl Settings {
-    pub fn new(models: Rc<Models>, desktop: Desktop, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(models: Rc<Models>, desktop: Desktop, apps: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let routing = cx.new(|cx| Routing::new(models.clone(), apps, window, cx));
+        let on_route = cx.observe(&routing, |_, _, cx| cx.notify());
         let model = cx.new(|cx| ModelForm::new(models, window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
         let saved = cx.subscribe(&model, |_, _, _: &Done, cx| cx.emit(Done));
@@ -98,11 +120,41 @@ impl Settings {
                 cx.notify();
             }
         });
-        Self { model, desktop, section: Section::Models, search, focus: cx.focus_handle(), _subscriptions: vec![saved, filter, refresh] }
+        Self {
+            model,
+            routing,
+            desktop,
+            section: Section::Models,
+            search,
+            focus: cx.focus_handle(),
+            _subscriptions: vec![saved, filter, refresh, on_route],
+        }
     }
 
     pub fn section(&self) -> &'static str {
         self.section.label()
+    }
+
+    // Only the visible page participates. A filter survives moving focus within that page.
+    pub fn active_filter(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        let content = match self.section {
+            Section::Models => Some(&self.model.read(cx).search),
+            Section::Management => Some(&self.routing.read(cx).search),
+            _ => None,
+        };
+        let sidebar = Some(&self.search);
+        let candidates = if self.search.focus_handle(cx).is_focused(window) { [sidebar, content] } else { [content, sidebar] };
+        candidates.into_iter().flatten().find(|field| !field.read(cx).value().is_empty()).cloned()
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = self.active_filter(window, cx) {
+            filter.update(cx, |input, cx| input.set_value("", window, cx));
+        } else if self.section == Section::Models && self.model.read(cx).preset_id().is_some() {
+            self.model.update(cx, |form, cx| form.return_to_list(window, cx));
+        } else {
+            cx.emit(Done);
+        }
     }
 
     fn select(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,7 +255,7 @@ impl Settings {
         for (group, rows) in [
             (
                 "工作台",
-                &[("打开设置", "⌘ ,"), ("返回应用（设置中）", "Esc"), ("回到首页", "⌘ N"), ("显示或收起对话栏", "⌘ \\")]
+                &[("打开设置", "⌘ ,"), ("逐层返回（设置中）", "Esc"), ("回到首页", "⌘ N"), ("显示或收起对话栏", "⌘ \\")]
                     as &[(&str, &str)],
             ),
             (
@@ -241,6 +293,36 @@ impl Settings {
     }
 }
 
+fn menu<T: 'static, V: Clone + 'static>(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    options: Vec<(String, V, bool)>,
+    disabled: bool,
+    cx: &Context<T>,
+    choose: impl Fn(&mut T, V, &mut Window, &mut Context<T>) + 'static,
+) -> AnyElement {
+    let weak = cx.weak_entity();
+    let choose = Rc::new(choose);
+    let label: SharedString = label.into();
+    let button = Button::new(ElementId::Name(id.into()))
+        .disabled(disabled)
+        .child(div().max_w(px(250.)).truncate().child(label))
+        .child(Icon::default().path("icons/chevron-down.svg").size(px(14.)));
+    if disabled {
+        return button.into_any_element();
+    }
+    button
+        .dropdown_menu(move |menu, _, _| {
+            options.iter().fold(menu.scrollable(true).max_h(px(340.)), |menu, (title, value, checked)| {
+                let (weak, value, choose) = (weak.clone(), value.clone(), choose.clone());
+                menu.item(PopupMenuItem::new(title.clone()).checked(*checked).on_click(move |_, window, cx| {
+                    weak.update(cx, |this, cx| choose(this, value.clone(), window, cx)).ok();
+                }))
+            })
+        })
+        .into_any_element()
+}
+
 fn compact(window: &Window) -> bool {
     window.viewport_size().height < px(700.)
 }
@@ -258,6 +340,8 @@ impl Render for Settings {
         let theme = cx.theme().clone();
         let content = match self.section {
             Section::Models => self.model.clone().into_any_element(),
+            Section::Management => self.routing.clone().into_any_element(),
+            Section::Routes => self.routing.update(cx, |routing, cx| routing.routes(cx)).into_any_element(),
             Section::Permissions => self.permissions(cx).into_any_element(),
             Section::Shortcuts => self.shortcuts(cx).into_any_element(),
         };
@@ -265,12 +349,7 @@ impl Render for Settings {
             .size_full()
             .track_focus(&self.focus)
             .bg(theme.sidebar)
-            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    cx.emit(Done);
-                }
-            }))
+            .on_key_down(on_back(cx, Self::back))
             .child(self.sidebar(window, cx))
             .child(
                 v_flex()

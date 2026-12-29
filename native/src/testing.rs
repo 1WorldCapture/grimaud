@@ -7,6 +7,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::agent::Item;
+use crate::agent::models::{Api, Pick, Provider};
 use crate::ime;
 use crate::shell::Shell;
 use crate::store::DesktopApp;
@@ -226,13 +227,55 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
         "settings" => {
             window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.open_settings(window, cx))).map_err(fail)?;
         }
-        // connect 网址 密钥；choose 模型；save
-        "connect" | "choose" | "save" => window
+        "provider" | "route" => {
+            window
+                .update(cx, |_, window, cx| {
+                    let page = shell.read(cx).settings().ok_or("没有打开设置")?.read(cx).model.clone();
+                    page.update(cx, |form, cx| {
+                        if command == "provider" {
+                            let (protocol, name) = rest.split_once(' ').ok_or("需要协议和名称")?;
+                            let mut p = Provider::new("custom");
+                            p.api = match protocol {
+                                "chat" => Api::Chat,
+                                "gemini" => Api::Gemini,
+                                "messages" => Api::Messages,
+                                "responses" => Api::Responses,
+                                _ => return Err("协议不支持".into()),
+                            };
+                            p.name = name.to_string();
+                            form.edit(Some(p), false, window, cx);
+                        } else {
+                            let mut parts = rest.split_whitespace();
+                            let target = parts.next().ok_or("缺少对话")?;
+                            let pick = if let Some(index) = parts.next() {
+                                let c = form.models.snapshot();
+                                let p = c.providers.get(index.parse::<usize>().map_err(fail)?).ok_or("没有这个服务商")?;
+                                Some(Pick {
+                                    provider: p.id.clone(),
+                                    model: parts.next().unwrap_or(&p.preferred).into(),
+                                    effort: parts.next().map(String::from),
+                                })
+                            } else {
+                                None
+                            };
+                            form.models.route(target, pick).map_err(fail)?;
+                        }
+                        Ok::<_, String>(())
+                    })
+                })
+                .map_err(fail)??;
+        }
+        "connect" | "choose" | "probe" | "save" => window
             .update(cx, |_, window, cx| {
                 let settings = shell.read(cx).settings().ok_or("没有打开设置")?.read(cx).model.clone();
                 settings.update(cx, |settings, cx| match command {
                     "connect" => {
                         let (url, key) = rest.split_once(' ').unwrap_or((rest, ""));
+                        if settings.preset_id() != Some("custom") {
+                            let first = settings.models.snapshot().providers.into_iter().find(|p| p.preset == "custom");
+                            let editing = first.is_some();
+                            settings.edit(Some(first.unwrap_or_else(|| Provider::new("custom"))), editing, window, cx);
+                        }
                         let (url_field, key_field) = settings.fields();
                         let (url_field, key_field) = (url_field.clone(), key_field.clone());
                         url_field.update(cx, |field, cx| field.set_value(url.to_string(), window, cx));
@@ -240,6 +283,7 @@ async fn run(line: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mu
                         settings.connect(cx);
                     }
                     "choose" => settings.choose(rest, cx),
+                    "probe" => settings.probe(cx),
                     _ => settings.save(cx),
                 });
                 Ok::<_, String>(())
@@ -303,7 +347,11 @@ fn status(shell: &Shell, window: &Window, cx: &App) -> Value {
             let settings = page.model.read(cx);
             json!({
                 "section": page.section(),
+                "filtered": page.active_filter(window, cx).is_some(),
+                "providerForm": settings.preset_id().is_some(),
+                "preset": settings.preset_id(),
                 "busy": settings.is_busy(),
+                "tested": settings.tested(),
                 "error": settings.error(),
                 "vision": settings.vision(),
                 "models": settings.connection().map(|connection| connection.models.len()),

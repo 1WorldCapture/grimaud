@@ -48,6 +48,9 @@ const setModel = async (id) => {
   await app.send(`choose ${id}`);
   await app.send("save");
   await until(async () => !(await status()).settings, "保存后关掉设置");
+  await app.send("settings");
+  await app.send("route default 0 " + id);
+  await app.send("key escape");
   return found;
 };
 
@@ -57,7 +60,7 @@ try {
   await step("没设置模型时说清楚", async () => {
     assert.deepEqual(last(await talk("你好")), { kind: "error", text: "还没有设置模型，请点左下角的设置" });
   });
-  await step("密钥不对时说清楚，填对后拉到模型、试用并保存", async () => {
+  await step("密钥不对时说清楚，填对后拉到模型并直接保存", async () => {
     await app.send("settings");
     await app.send(`connect ${model.url} wrong`);
     assert.match((await settled()).error, /API key 不对/);

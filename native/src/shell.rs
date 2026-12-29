@@ -347,6 +347,11 @@ impl Shell {
         if let Err(error) = self.store.remove(id) {
             return self.report("没能删除", error, window, cx);
         }
+        if self.models.snapshot().routes.contains_key(id)
+            && let Err(error) = self.models.route(id, None)
+        {
+            self.report("没能清理对话模型设置", error, window, cx);
+        }
         if let Some(panel) = self.panels.remove(id) {
             close(&panel, cx);
         }
@@ -376,7 +381,8 @@ impl Shell {
         }
         self.leave(None, window, cx);
         let previous_focus = window.focused(cx).unwrap_or_else(|| self.focus.clone());
-        let view = cx.new(|cx| Settings::new(self.models.clone(), self.desktop.clone(), window, cx));
+        let apps = self.store.apps().iter().map(|app| (app.id.clone(), app.name.clone())).collect();
+        let view = cx.new(|cx| Settings::new(self.models.clone(), self.desktop.clone(), apps, window, cx));
         let done = cx.subscribe_in(&view, window, |this, _, _: &Done, window, cx| {
             let Some(page) = this.settings.take() else { return };
             if let Some(panel) = this.desktop().cloned() {

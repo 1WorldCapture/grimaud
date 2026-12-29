@@ -25,6 +25,7 @@ app="$fresh/Grimaud.app"
 cp -L "$codex_bin" "$app/Contents/MacOS/codex"
 cp vendor/codex/LICENSE "$app/Contents/Resources/codex-LICENSE.txt"
 cp vendor/codex/NOTICE "$app/Contents/Resources/codex-NOTICE.txt"
+cp vendor/lobe-icons/LICENSE "$app/Contents/Resources/lobe-icons-LICENSE.txt"
 codesign --force --sign "$identity" "$app/Contents/MacOS/codex"
 for helper in "$app"/Contents/Frameworks/*.app; do codesign --force --sign "$identity" "$helper"; done
 codesign --force --sign "$identity" "$app/Contents/Frameworks/Chromium Embedded Framework.framework"

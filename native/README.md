@@ -10,7 +10,7 @@
 
 ## 首页 Dashboard
 
-启动时左侧保留主对话，右侧显示内置的 Dashboard。应用列表来自当前工作台，可搜索名称或域名、筛选网页和 Mac 软件、点击卡片切换应用。按 ⌘N 回到首页。查看和打开已添加的应用无需配置模型。
+启动时左侧保留主对话，右侧显示内置的 Dashboard。应用列表来自当前工作台，可搜索名称或域名、筛选网页和 Mac 软件、点击卡片切换应用。在首页按 Esc 先清除搜索，再按一次恢复全部应用类型。按 ⌘N 回到首页。查看和打开已添加的应用无需配置模型。
 
 `src/mcp.rs` 用 rmcp 在进程内连接客户端和内置服务。宿主从 `list_apps` 的 `_meta.ui.resourceUri` 发现 `ui://grimaud/dashboard.html`，通过 `resources/read` 加载随包构建的界面。`src/dashboard.rs` 用独立的 CEF 配置承载 `mcp-apps/host.js`，由 AppBridge 和沙箱 iframe 中的 Dashboard 通信。应用只可调用 `list_apps` 和 `open_app`，未开放外部服务接入。图标通过工具结果的 `_meta` 传递，界面只收到网页域名，不接收完整网址和本地软件路径。
 
@@ -18,9 +18,12 @@
 
 ## 设置
 
-点击应用栏底部的齿轮或按 `⌘,`，在当前窗口打开设置。左侧可以搜索模型服务、系统权限和键盘快捷键，按回车打开首个匹配项。切换分类会保留正在填写的模型配置。点击左上角「返回应用」或按 Esc 放弃未保存的修改，回到原来的工作台。
+点击应用栏底部的齿轮或按 `⌘,`，在当前窗口打开设置。左侧可以搜索模型服务、系统权限和键盘快捷键，按回车打开首个匹配项。切换分类会保留正在填写的模型配置。按 Esc 每次只退一层。例如，在服务商编辑页搜索模型时，第一次按 Esc 清除搜索并保留表单，第二次放弃未保存的编辑并返回服务商列表，第三次回到工作台。左上角「返回应用」始终直接返回工作台。
 
-在「模型服务」中填写 Base URL 和 API Key，连接后选择默认模型，确认是否支持看图。试用成功后自动保存并返回应用。所有应用共用这项配置。
+1. 在「模型服务商」点击 OpenAI、Anthropic、Google Gemini、DeepSeek、Kimi Code、Moonshot、智谱、MiniMax 或 OpenRouter 卡片。内置服务商已预设地址和协议。Moonshot 和智谱均可选中国大陆或国际，智谱还可选标准 API 或 Coding Plan。点击已配置的卡片可管理连接，或从账号菜单添加其他账号。要接入自己的服务，请点「添加自定义服务商」，填写名称、Base URL 并选择协议。每个自定义连接单独显示一张卡片，名称须唯一。
+2. 填写 API Key 后点击「获取模型」，也可以手动填写模型 ID。选择模型并确认看图能力后，可直接点「保存」。保存只做本地校验并写入配置，修改连接名称时无需重新填写密钥或测试。首个连接的所选模型会用于主对话和应用默认设置。需要检查连接时，点「测试模型」会请求模型调用一次测试工具并回复，可能产生少量 API 费用。测试结束后仍停留在表单，不会自动保存。
+3. 「模型管理」中可以搜索、启用其他模型，或修正看图能力。停用正在使用的模型前，先在「对话模型」中更改分配。
+4. 在「对话模型」分别选择主对话、应用默认和单个应用的模型。具有可选推理档位的模型会显示推理菜单。单独调整某个应用的推理会固定当前模型，选「跟随应用默认」可恢复继承。修改会立即保存，从下一轮对话开始生效。
 
 ## 对话
 
@@ -66,6 +69,7 @@ cargo run --no-default-features -- --data /tmp/grimaud
 node test/check.mjs dist/Grimaud.app
 node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/providers.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
 node test/dashboard.mjs dist/Grimaud.app

@@ -15,6 +15,7 @@ mod guide;
 mod icon;
 mod ime;
 mod mcp;
+mod navigation;
 mod page_fit;
 mod policy;
 mod reveal;
