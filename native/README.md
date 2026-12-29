@@ -8,6 +8,14 @@
 - `crates/gpui-web/`：把 Chromium 接进 GPUI。来自 [uxsoft/gpui-web](https://github.com/uxsoft/gpui-web) 246009e（Apache-2.0），我们自己维护；收进来时的原样是单独一个提交，之后的提交都是改动
 - `test/`：在 Mac 上跑的检查，用临时数据和本机的测试网页
 
+## 首页 Dashboard
+
+启动时左侧保留主对话，右侧显示内置的 Dashboard。应用列表来自当前工作台，可搜索名称或域名、筛选网页和 Mac 软件、点击卡片切换应用。按 ⌘N 回到首页。查看和打开已添加的应用无需配置模型。
+
+`src/mcp.rs` 用 rmcp 在进程内连接客户端和内置服务。宿主从 `list_apps` 的 `_meta.ui.resourceUri` 发现 `ui://grimaud/dashboard.html`，通过 `resources/read` 加载随包构建的界面。`src/dashboard.rs` 用独立的 CEF 配置承载 `mcp-apps/host.js`，由 AppBridge 和沙箱 iframe 中的 Dashboard 通信。应用只可调用 `list_apps` 和 `open_app`，未开放外部服务接入。图标通过工具结果的 `_meta` 传递，界面只收到网页域名，不接收完整网址和本地软件路径。
+
+构建含 CEF 的版本需要 Node.js 20 以上。`./pack.sh` 自动安装锁定的依赖。直接运行 Cargo 前先执行 `npm ci --prefix mcp-apps --ignore-scripts`，构建脚本会将两个入口打包到 Cargo 输出目录。运行时无需 Node.js。关闭 CEF 的构建仍显示全宽主对话。
+
 ## 对话
 
 主对话和每个应用各有一个独立的 Sewana 会话。后台仍由 yoagent 调用模型和工具。`src/agent/conversation.rs` 把文本分片、工具执行和应用卡片转为 AG-UI 事件，交给 `sewana-ui` 的 `ThreadModel` 和 `sewana-store` 的 `Thread`。工具卡片展示操作摘要和工具返回的文字。展开后可滚动查看结果，失败时显示错误原因。
@@ -51,6 +59,7 @@ node test/check.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app
 node test/home.mjs dist/Grimaud.app
+node test/dashboard.mjs dist/Grimaud.app
 node test/field.mjs dist/Grimaud.app     # 会短暂到前台
 node test/desktop.mjs dist/Grimaud.app   # 要先给这个包两项系统授权
 ```

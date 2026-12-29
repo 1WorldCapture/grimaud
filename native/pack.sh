@@ -9,6 +9,7 @@ identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/App
 [ -n "$identity" ] || { echo "没有找到 Apple Development 证书" >&2; exit 1; }
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 
+npm ci --prefix mcp-apps --ignore-scripts --no-audit --no-fund
 cargo build --release --locked --bins
 fresh="$output/new"
 rm -rf "$fresh"

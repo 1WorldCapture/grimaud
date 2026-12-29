@@ -5,6 +5,7 @@ mod agent;
 mod capture;
 mod chat;
 mod control;
+mod dashboard;
 mod desktop;
 mod desktop_panel;
 mod dock;
@@ -13,6 +14,7 @@ mod group_name;
 mod guide;
 mod icon;
 mod ime;
+mod mcp;
 mod page_fit;
 mod policy;
 mod reveal;
@@ -291,7 +293,7 @@ fn bind(cx: &mut App) {
             MenuItem::os_action("全选", input::SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("应用").items([
-            item("主对话", Box::new(OpenHome)),
+            item("首页", Box::new(OpenHome)),
             item("显示或收起对话栏", Box::new(ToggleChat)),
         ]),
         Menu::new("网页").items([

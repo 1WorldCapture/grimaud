@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>我的应用</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg:light-dark(#fbfbf9,#141918); --surface:light-dark(#fff,#1c2321);
+  --ink:light-dark(#18201d,#e4eae6); --secondary:light-dark(#66716a,#a4afa9);
+  --line:light-dark(#dfe3dc,#333e38); --soft:light-dark(#edf0ea,#252f2b);
+  --green:light-dark(#0e5b47,#8fd9bb); --mint:light-dark(#e2f1e9,#243d34);
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; font:14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background:var(--bg); color:var(--ink) }
+main { max-width:1152px; margin:auto; padding:clamp(24px,6vw,76px) clamp(20px,5vw,60px) }
+button,input { font:inherit; color:inherit; background:none; border:0; border-radius:8px }
+button { cursor:pointer }
+button:focus-visible, input:focus-visible { outline:2px solid var(--green); outline-offset:2px }
+header, #toolbar, nav, label, .card, .icon, #refresh { display:flex; align-items:center }
+header { gap:12px; margin-bottom:28px }
+h1 { font-size:26px; letter-spacing:-.5px; margin:0; font-weight:650 }
+#count { background:var(--soft); color:var(--secondary); padding:1px 9px; border-radius:20px; font-weight:500 }
+svg { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; width:18px; height:18px; flex-shrink:0 }
+#refresh { margin-left:auto; gap:7px; color:var(--secondary); padding:7px 10px; font-size:13px }
+#refresh:hover,nav button:hover { background:var(--soft); color:var(--ink) }
+#refresh:disabled { opacity:.5; cursor:progress }
+#toolbar { gap:12px; flex-wrap:wrap; justify-content:space-between; margin-bottom:22px }
+nav { gap:4px; font-size:13px; color:var(--secondary) }
+nav button { padding:6px 13px }
+nav [aria-pressed=true] { background:var(--mint); color:var(--green); font-weight:600 }
+label { position:relative; color:var(--secondary); width:min(240px,100%) }
+label svg { position:absolute; left:10px; width:16px; pointer-events:none }
+input { width:100%; padding:7px 10px 7px 34px; background:var(--surface); border:1px solid var(--line); font-size:13px; color:var(--ink) }
+#grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(224px,100%),1fr)); gap:14px }
+.card { min-width:0; text-align:left; background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:20px 16px; gap:13px }
+.card:hover { border-color:var(--green); box-shadow:0 3px 9px #0e5b470b }
+.icon { width:44px; height:44px; border-radius:11px; overflow:hidden; flex-shrink:0; justify-content:center; font-size:20px; font-weight:600; background:var(--mint); color:var(--green) }
+.icon img { width:100%; height:100%; object-fit:contain; background:var(--surface) }
+.description { flex:1; min-width:0 }
+strong,small { display:block; text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+strong { font-size:15px; font-weight:600 }
+small { font-size:12px; color:var(--secondary); margin-top:3px }
+.card svg { width:15px; color:var(--secondary); opacity:.6 }
+.card:hover svg { color:var(--green); opacity:1 }
+section { text-align:center; margin:clamp(48px,18vh,184px) auto 20px; color:var(--secondary) }
+section svg { width:112px; height:88px; color:var(--green) }
+h2 { margin:15px 0 8px; font-size:18px; font-weight:600; color:var(--ink) }
+p { margin:6px 0 }
+#reset { color:var(--green); padding:8px 12px }
+#error { color:light-dark(#ab3827,#ffa399); margin-bottom:15px }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>我的应用</h1><span id="count" aria-live="polite"></span>
+    <button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>刷新</button>
+  </header>
+  <div id="toolbar" hidden>
+    <nav aria-label="应用类型">
+      <button data-kind="all" aria-pressed="true">全部</button>
+      <button data-kind="web" aria-pressed="false">网页</button>
+      <button data-kind="desktop" aria-pressed="false">Mac 软件</button>
+    </nav>
+    <label><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input type="search" id="search" placeholder="搜索名称或域名" aria-label="搜索名称或域名">
+    </label>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <p id="loading" role="status">正在读取应用…</p>
+  <div id="grid"></div>
+  <section id="empty" hidden>
+    <svg viewBox="0 0 112 88" aria-hidden="true">
+      <rect x="9" y="13" width="81" height="60" rx="11" fill="var(--mint)" stroke="none" transform="rotate(-10 50 43)"/>
+      <rect x="21" y="12" width="79" height="59" rx="9" fill="var(--surface)"/>
+      <path d="M21 27h79M30 20h1m5 0h1m5 0h1"/>
+      <rect x="31" y="36" width="19" height="23" rx="4" fill="var(--mint)"/>
+      <path d="M58 40h29m-29 8h19m-19 8h11"/>
+      <circle cx="89" cy="64" r="14" fill="var(--green)"/>
+      <path d="M83 64h12m-6-6v12" stroke="var(--bg)"/>
+    </svg>
+    <h2>添加第一个应用</h2>
+    <p>在左侧对话中输入「添加 GitHub」或「添加文本编辑」。</p>
+    <p>添加的网页和 Mac 软件会出现在这里。</p>
+  </section>
+  <section id="no-match" hidden><p>没有匹配的应用</p><button id="reset">清除筛选</button></section>
+</main>
+<template id="tile">
+  <button class="card"><span class="icon" aria-hidden="true"></span>
+    <span class="description"><strong></strong><small></small></span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+  </button>
+</template>
+<!-- app -->
+</body>
+</html>
