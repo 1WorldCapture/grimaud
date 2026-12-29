@@ -1,8 +1,7 @@
-//! 常驻 agent：每个应用一个，主对话也有一个。循环、重试和对话压缩由 yoagent 负责，工具全部是我们自己的。
-//!
-//! yoagent 在后台线程上跑；网页只能在主线程上操作，所以工具的调用送回这里一个个执行。
+//! Each assistant owns an isolated Codex conversation and a main-thread tool dispatcher.
 
 mod ax_tree;
+mod codex;
 mod conversation;
 mod home;
 mod keys;
@@ -14,11 +13,8 @@ mod tool_preview;
 mod tools;
 pub mod window;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
@@ -29,16 +25,11 @@ use gpui_web::WebView;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use yoagent::agent_loop::{AgentLoopConfig, agent_loop};
-use yoagent::context::ContextConfig;
-use yoagent::types::{
-    AgentContext, AgentMessage, CacheConfig, Content, Message, StopReason, ThinkingLevel, ToolExecutionStrategy,
-};
 
-use self::models::{Api, Models, RUNTIME, Ready};
+use self::models::{Models, RUNTIME};
 use self::page::PageDriver;
 pub use self::page::Rules;
-use self::tools::{Call, Output, RemoteTool, text_arg};
+use self::tools::{Call, Output, text_arg};
 use self::window::WindowSession;
 use crate::desktop::Permissions;
 use crate::policy::host_of;
@@ -115,6 +106,12 @@ pub struct Agent {
     ask: Option<(Ask, Sender<bool>)>,
 }
 
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 impl EventEmitter<Event> for Agent {}
 
 impl Agent {
@@ -138,7 +135,7 @@ impl Agent {
     }
 
     pub fn has_model(&self) -> bool {
-        self.models.saved().is_some()
+        self.models.saved().is_some_and(|model| model.supports_codex())
     }
 
     pub fn transcript(&self, cx: &App) -> Vec<Item> {
@@ -166,6 +163,7 @@ impl Agent {
 
     pub fn stop(&mut self) {
         if let Some(run) = &self.run {
+            self.ask = None;
             run.cancel.cancel();
         }
     }
@@ -173,6 +171,10 @@ impl Agent {
     /// 清空对话，但保留记忆和技能。
     pub fn reset(&mut self, cx: &mut Context<Self>) -> Result<()> {
         ensure!(!self.is_running(), "请先停止当前任务");
+        let codex = self.dir.join("codex");
+        if codex.exists() {
+            std::fs::remove_dir_all(codex)?;
+        }
         for name in ["transcript.json", "session.json"] {
             let path = self.dir.join(name);
             if path.exists() {
@@ -235,11 +237,14 @@ impl Agent {
     }
 
     async fn work(this: &WeakEntity<Self>, text: String, cancel: &CancellationToken, cx: &mut AsyncApp) -> Result<()> {
-        let (ready, session, app, stage) = this.read_with(cx, |this, _| {
-            (this.models.ready(), this.dir.join("session.json"), this.app.clone(), this.stage.clone())
+        let (ready, dir, app, stage) = this.read_with(cx, |this, _| {
+            (this.models.ready(), this.dir.clone(), this.app.clone(), this.stage.clone())
         })?;
-        let ready = ready.await?;
-        let history: Vec<AgentMessage> = read_json(&session)?;
+        let ready = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            ready = ready => ready?,
+        };
+        let vision = ready.saved.vision;
 
         let (calls, incoming) = async_channel::unbounded();
         let definitions = match &stage {
@@ -253,55 +258,41 @@ impl Agent {
         let tools = definitions
             .into_iter()
             .chain(memory::definitions())
-            .filter(|def| ready.vision || !def.needs_vision)
-            .map(|def| Box::new(RemoteTool { def, calls: calls.clone() }) as _)
+            .filter(|def| vision || !def.needs_vision)
             .collect();
-        drop(calls);
-        let mut context = AgentContext { system_prompt: prompt::system_prompt(app.as_ref(), ready.vision), messages: history, tools };
-        let steps = Arc::new(AtomicUsize::new(0));
-        let config = loop_config(&ready, steps.clone());
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-
-        let vision = ready.vision;
-        // 停止时丢掉这个任务，正在做的一步和等着的提问都跟着停
+        let request = codex::Request {
+            ready,
+            tools,
+            calls,
+            events,
+            prompt: prompt::system_prompt(app.as_ref(), vision),
+            text,
+            cancel: cancel.clone(),
+        };
         let hands = cx.spawn({
             let this = this.clone();
-            async move |cx| handle_calls(this, stage, vision, incoming, cx).await
-        });
-        let worker = RUNTIME.spawn({
             let cancel = cancel.clone();
-            async move {
+            async move |cx| {
                 tokio::select! {
-                    _ = agent_loop(vec![Message::user(text).into()], &mut context, &config, events, cancel.clone()) => {}
-                    // yoagent 等重试时不理会停止，所以这里直接放下
+                    biased;
                     _ = cancel.cancelled() => {}
+                    _ = handle_calls(this, stage, vision, incoming, cx) => {}
                 }
-                context.messages
             }
         });
-
-        let mut failure = None;
-        let mut events = Vec::new();
-        while received.recv_many(&mut events, 128).await > 0 {
-            if cancel.is_cancelled() {
-                break;
+        let worker = RUNTIME.spawn(async move { request.run(&dir.join("codex")).await });
+        let mut buffer = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                n = received.recv_many(&mut buffer, 128) => if n == 0 { break },
             }
-            this.update(cx, |this, cx| this.conversation.receive(events.drain(..), &mut failure, cx))?;
+            this.update(cx, |this, cx| this.conversation.receive(buffer.drain(..), cx))?;
         }
-        let messages = worker.await?;
-        if cancel.is_cancelled() {
-            drop(hands);
-        } else {
-            hands.await;
-        }
-        write_json(&session, &tidy(messages))?;
-        if steps.load(Ordering::Relaxed) >= MAX_STEPS {
-            failure = Some(format!("已连续操作 {MAX_STEPS} 步，先停下来。发“继续”可以接着做"));
-        }
-        if let Some(failure) = failure {
-            return Err(anyhow!(failure));
-        }
-        Ok(())
+        drop(hands);
+        worker.await?
     }
 
     /// 在对话里问用户，等到回答为止。任务停止后没人回答，当作不允许。
@@ -386,7 +377,7 @@ pub fn load_transcript(dir: &Path) -> Result<Vec<Item>> {
     let mut items: Vec<Item> = read_json(&dir.join("transcript.json"))?;
     if items.iter().any(|item| matches!(item, Item::Action { result: None, .. })) {
         // Session recovery is optional. A missing or damaged model log must not block opening a chat.
-        if let Ok(history) = read_json::<Vec<AgentMessage>>(&dir.join("session.json")) {
+        if let Ok(history) = read_json::<Vec<tool_preview::Message>>(&dir.join("session.json")) {
             tool_preview::recover(&mut items, &history);
         }
     }
@@ -476,154 +467,9 @@ async fn operate_page(
     driver.run(name, args, cx).await
 }
 
-fn loop_config(ready: &Ready, steps: Arc<AtomicUsize>) -> AgentLoopConfig {
-    let mut context = ContextConfig::from_context_window(ready.config.context_window);
-    // 页面结构有几百行是正常的，不能只留头尾
-    context.truncate_tool_output_on_append = false;
-    let api = ready.api;
-    AgentLoopConfig {
-        provider: ready.provider(),
-        model: ready.config.id.clone(),
-        api_key: ready.key.clone(),
-        // yoagent 不会把思考内容带回给 DeepSeek 这类服务，开着思考时下一步会被拒绝，所以先关掉
-        thinking_level: ThinkingLevel::Off,
-        max_tokens: Some(ready.config.max_tokens),
-        temperature: None,
-        model_config: Some(ready.config.clone()),
-        convert_to_llm: Some(Box::new(move |messages| for_model(messages, api))),
-        transform_context: None,
-        get_steering_messages: None,
-        get_follow_up_messages: None,
-        context_config: Some(context),
-        compaction_strategy: None,
-        execution_limits: None,
-        cache_config: CacheConfig::default(),
-        // 都在操作同一个页面，必须一个接一个
-        tool_execution: ToolExecutionStrategy::Sequential,
-        tool_middleware: vec![],
-        output_schema: None,
-        retry_config: Default::default(),
-        before_turn: Some(Arc::new(move |_, _| steps.fetch_add(1, Ordering::Relaxed) < MAX_STEPS)),
-        after_turn: None,
-        on_error: None,
-        input_filters: vec![],
-        turn_delay: None,
-    }
-}
-
-/// OpenAI 格式的工具结果只能放文字，图片要跟在后面用一条用户消息送过去。
-fn for_model(messages: &[AgentMessage], api: Api) -> Vec<Message> {
-    let mut result = vec![];
-    let mut images = vec![];
-    for message in messages.iter().filter_map(AgentMessage::as_llm) {
-        let mut message = message.clone();
-        match &mut message {
-            Message::ToolResult { content, .. } if api == Api::OpenAi => {
-                let (pictures, words) = std::mem::take(content).into_iter().partition(|part| matches!(part, Content::Image { .. }));
-                *content = words;
-                images.extend::<Vec<_>>(pictures);
-            }
-            // 一次可能有几个工具结果，它们必须连在一起
-            _ => attach_images(&mut images, &mut result),
-        }
-        result.push(message);
-    }
-    attach_images(&mut images, &mut result);
-    result
-}
-
-fn attach_images(images: &mut Vec<Content>, messages: &mut Vec<Message>) {
-    if images.is_empty() {
-        return;
-    }
-    let mut message = Message::user("（工具返回的截图）");
-    if let Message::User { content, .. } = &mut message {
-        content.append(images);
-    }
-    messages.push(message);
-}
-
-/// 存下来以后接着聊用。模型服务要求每个工具调用都有结果，出错的回复也不能带回去；旧截图又大又过时，换成一句话。
-fn tidy(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
-    let answered: HashSet<String> = messages
-        .iter()
-        .filter_map(|message| match message.as_llm()? {
-            Message::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
-            _ => None,
-        })
-        .collect();
-    let mut called = HashSet::new();
-    let mut result = vec![];
-    for message in messages {
-        let AgentMessage::Llm(mut message) = message else { continue };
-        let keep = match &mut message {
-            Message::User { .. } => true,
-            Message::Assistant { stop_reason: StopReason::Error | StopReason::Aborted, .. } => false,
-            Message::Assistant { content, .. } => {
-                content.retain(|part| match part {
-                    Content::ToolCall { id, .. } => answered.contains(id) && called.insert(id.clone()),
-                    _ => true,
-                });
-                !content.is_empty()
-            }
-            Message::ToolResult { tool_call_id, content, .. } => {
-                for part in content.iter_mut().filter(|part| matches!(part, Content::Image { .. })) {
-                    *part = Content::Text { text: "（旧截图已省略）".into() };
-                }
-                called.contains(tool_call_id)
-            }
-        };
-        if keep {
-            result.push(message.into());
-        }
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{AgentMessage, Api, Content, Item, Message, StopReason, for_model, tidy};
-    use serde_json::json;
-    use yoagent::types::Usage;
-
-    fn assistant(content: Vec<Content>, stop: StopReason) -> AgentMessage {
-        Message::assistant(content, stop, "m", "p", Usage::default()).into()
-    }
-
-    fn call(id: &str) -> Content {
-        Content::tool_call(id, "screenshot", json!({}))
-    }
-
-    fn result(id: &str) -> AgentMessage {
-        let content =
-            vec![Content::Text { text: "页面".into() }, Content::Image { data: "AAAA".into(), mime_type: "image/jpeg".into() }];
-        Message::ToolResult { tool_call_id: id.into(), tool_name: "screenshot".into(), content, is_error: false, timestamp: 0 }.into()
-    }
-
-    #[test]
-    fn a_stopped_task_leaves_a_conversation_that_can_go_on() {
-        let kept = tidy(vec![
-            Message::user("开始").into(),
-            assistant(vec![call("1"), call("2")], StopReason::ToolUse),
-            result("1"),
-            assistant(vec![call("3")], StopReason::ToolUse),
-            assistant(vec![], StopReason::Error),
-        ]);
-        let text = serde_json::to_string(&kept).unwrap();
-        assert_eq!(kept.len(), 3, "{text}");
-        assert!(!text.contains("AAAA") && text.contains("旧截图已省略"));
-        assert!(!text.contains("\"2\"") && !text.contains("\"3\""));
-    }
-
-    #[test]
-    fn screenshots_follow_all_results_of_one_step() {
-        let messages = [assistant(vec![call("1"), call("2")], StopReason::ToolUse), result("1"), result("2")];
-        let sent = for_model(&messages, Api::OpenAi);
-        assert_eq!(sent.iter().map(Message::role).collect::<Vec<_>>(), ["assistant", "toolResult", "toolResult", "user"]);
-        let Message::User { content, .. } = &sent[3] else { panic!() };
-        assert_eq!(content.len(), 3);
-        assert_eq!(for_model(&messages, Api::Anthropic).len(), 3);
-    }
+    use super::Item;
 
     #[test]
     fn the_transcript_file_matches_the_electron_version() {

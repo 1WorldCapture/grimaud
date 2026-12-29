@@ -1,12 +1,7 @@
-//! 把我们自己的工具接给 yoagent。
-//!
-//! yoagent 在后台线程上跑，而网页只能在主线程上操作，所以工具本身只是把调用送到主线程，等结果回来。
-//! 只注册这里的工具，yoagent 自带的命令行和文件工具一个都不用。
+//! Host-owned tools dispatched serially on the GPUI thread.
 
 use async_channel::Sender;
 use serde_json::{Value, json};
-use yoagent::types::{AgentTool, Content, ToolContext, ToolError, ToolResult};
-
 #[derive(Clone, Debug)]
 pub struct ToolDef {
     pub name: &'static str,
@@ -61,45 +56,6 @@ pub struct Call {
     pub name: &'static str,
     pub args: Value,
     pub reply: Sender<Result<Output, String>>,
-}
-
-pub struct RemoteTool {
-    pub def: ToolDef,
-    pub calls: Sender<Call>,
-}
-
-#[async_trait::async_trait]
-impl AgentTool for RemoteTool {
-    fn name(&self) -> &str {
-        self.def.name
-    }
-
-    fn label(&self) -> &str {
-        self.def.name
-    }
-
-    fn description(&self) -> &str {
-        self.def.description
-    }
-
-    fn parameters_schema(&self) -> Value {
-        self.def.schema.clone()
-    }
-
-    async fn execute(&self, args: Value, _: ToolContext) -> Result<ToolResult, ToolError> {
-        let (reply, answer) = async_channel::bounded(1);
-        self.calls.send(Call { name: self.def.name, args, reply }).await.map_err(|_| ToolError::Cancelled)?;
-        let output = answer.recv().await.map_err(|_| ToolError::Cancelled)?.map_err(ToolError::Failed)?;
-        let mut content = vec![];
-        if !output.text.is_empty() || output.image.is_none() {
-            let text = if output.text.is_empty() { "完成".into() } else { output.text };
-            content.push(Content::Text { text });
-        }
-        if let Some(Picture { data, mime_type }) = output.image {
-            content.push(Content::Image { data, mime_type });
-        }
-        Ok(ToolResult { content, details: Value::Null })
-    }
 }
 
 pub fn text_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {

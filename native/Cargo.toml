@@ -32,12 +32,11 @@ async-trait = "0.1"
 base64 = "0.22"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-# 和 yoagent 用同一个版本
 reqwest = { version = "0.13", features = ["json"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util"] }
 tokio-util = "0.7"
-# 一个人维护的项目，锁定版本，升级前先看改动
-yoagent = "=0.16.5"
+tempfile = "3"
+toml = "1"
 raw-window-handle = "0.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,4 +1,4 @@
-//! Bridge yoagent events to Sewana. Only persist the existing, compact transcript format.
+//! Bridge Codex events to Sewana. Only persist the existing, compact transcript format.
 
 use gpui_kit::{App, AppContext, Entity};
 use sewana_core::{
@@ -8,9 +8,8 @@ use sewana_core::{
 use sewana_store::{ChatMessage, Role, RunStatus, Thread, ToolCallStatus};
 use sewana_ui::ThreadModel;
 use uuid::Uuid;
-use yoagent::types::{AgentEvent, AgentMessage, Content, Message, StopReason, StreamDelta};
 
-use super::{Item, prompt, tool_preview};
+use super::{Item, codex::Update, prompt, tool_preview};
 
 fn id() -> String {
     Uuid::new_v4().to_string()
@@ -150,14 +149,12 @@ fn transcript(thread: &Thread) -> Vec<Item> {
 pub(super) struct Conversation {
     pub model: Entity<ThreadModel>,
     pending: Option<String>,
-    // Tool ids returned by the provider can repeat across turns.
-    turn: String,
 }
 
 impl Conversation {
     pub fn new(items: Vec<Item>, cx: &mut App) -> Self {
         let model = cx.new(|_| ThreadModel::new(restore(items)));
-        Self { model, pending: None, turn: id() }
+        Self { model, pending: None }
     }
 
     pub fn reset(&mut self, cx: &mut App) {
@@ -232,50 +229,19 @@ impl Conversation {
         self.finish(std::iter::empty(), cx);
     }
 
-    pub fn receive(&mut self, events: impl Iterator<Item = AgentEvent>, failure: &mut Option<String>, cx: &mut App) {
+    pub fn receive(&mut self, events: impl Iterator<Item = Update>, cx: &mut App) {
         let mut batch = Vec::new();
         for event in events {
             match event {
-                AgentEvent::MessageStart { message: AgentMessage::Llm(Message::Assistant { .. }) } => {
+                Update::Delta(delta) => batch.push(chunk(self.pending.get_or_insert_with(id), "assistant", delta)),
+                Update::Text(text) => {
                     self.apply(std::mem::take(&mut batch), cx);
-                    self.discard_partial(cx);
-                    self.turn = id();
+                    self.finish(std::iter::once(text).filter(|text| !text.trim().is_empty()), cx);
                 }
-                AgentEvent::MessageUpdate { delta: StreamDelta::Text { delta }, .. } => {
-                    batch.push(chunk(self.pending.get_or_insert_with(id), "assistant", delta));
+                Update::Start(key, name, args) => {
+                    batch.extend(tool_start(key, tool_preview::redact(&prompt::describe_call(name, &args))));
                 }
-                AgentEvent::MessageEnd {
-                    message: AgentMessage::Llm(Message::Assistant { content, stop_reason, error_message, .. }),
-                } => {
-                    self.apply(std::mem::take(&mut batch), cx);
-                    *failure = match stop_reason {
-                        StopReason::Error => Some(prompt::explain(error_message.as_deref().unwrap_or("模型出错了"))),
-                        StopReason::Refusal => Some(error_message.unwrap_or_else(|| "模型拒绝了这个请求".into())),
-                        StopReason::Length => Some("回复太长被截断了，可以让它继续".into()),
-                        _ => None,
-                    };
-                    if matches!(stop_reason, StopReason::Error | StopReason::Aborted) {
-                        self.discard_partial(cx);
-                    } else {
-                        self.finish(
-                            content.into_iter().filter_map(|block| match block {
-                                Content::Text { text } if !text.trim().is_empty() => Some(text),
-                                _ => None,
-                            }),
-                            cx,
-                        );
-                    }
-                }
-                // Only pass a display label and a bounded text preview to the UI store.
-                AgentEvent::ToolExecutionStart { tool_call_id, tool_name, args } => {
-                    let key = format!("{}:{tool_call_id}", self.turn);
-                    batch.extend(tool_start(key, tool_preview::redact(&prompt::describe_call(&tool_name, &args))));
-                }
-                AgentEvent::ToolExecutionEnd { tool_call_id, result, is_error, .. } => {
-                    let preview = tool_preview::render(&result.content, is_error);
-                    batch.push(tool_result(format!("{}:{tool_call_id}", self.turn), &preview));
-                }
-                _ => {}
+                Update::Result(key, preview) => batch.push(tool_result(key, &preview)),
             }
         }
         self.apply(batch, cx);

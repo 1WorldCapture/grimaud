@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { lastText, say, startFakeModel, tool } from "../../test/e2e/fake-model.mjs";
+import { lastText, say, startFakeModel, tool } from "./responses.mjs";
 import { openApp, sleep, startSite, until } from "./lib.mjs";
 
 const bundle = resolve(process.argv[2]);
@@ -35,9 +35,9 @@ try {
 
   model.play([
     (body) => {
-      const names = body.tools.map((item) => item.function.name).filter((name) => !name.startsWith("memory_"));
+      const names = body.tools.map((item) => item.name).filter((name) => !name.startsWith("memory_") && name !== "message_user");
       assert.deepEqual(names, ["list_apps", "add_web_app", "find_mac_apps", "add_mac_app"], "只有添加应用用的工具");
-      assert.match(JSON.stringify(body.messages[0]), /# 添加应用/, "带上了添加应用的技能");
+      assert.match(JSON.stringify(body.input[0]), /# 添加应用/, "带上了添加应用的技能");
       return [tool("list_apps"), tool("add_web_app", { url: "http://127.0.0.1:9/a", name: "GitHub" }), tool("add_web_app", { url: "javascript:alert(1)", name: "坏" })];
     },
     (body) => { assert.match(lastText(body), /还没有应用[^]*已添加「GitHub」[^]*网址不对/); return [say("加好了。")]; },

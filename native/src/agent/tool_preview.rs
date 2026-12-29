@@ -4,9 +4,30 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use yoagent::types::{AgentMessage, Content, Message};
+use serde::Deserialize;
 
 use super::{Item, prompt};
+
+// Decode only the fields needed for legacy previews. Never deserialize image bytes into the UI.
+#[derive(Deserialize)]
+#[serde(tag = "role", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(super) enum Message {
+    User { content: Vec<Content> },
+    Assistant { content: Vec<Content> },
+    ToolResult { tool_call_id: String, tool_name: String, content: Vec<Content>, is_error: bool },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(super) enum Content {
+    Text { text: String },
+    Image,
+    ToolCall { id: String, name: String, arguments: serde_json::Value },
+    #[serde(other)]
+    Other,
+}
 
 const MAX_CHARS: usize = 4096;
 
@@ -24,7 +45,7 @@ pub(super) fn render(content: &[Content], failed: bool) -> String {
     for part in content {
         let text = match part {
             Content::Text { text } if !text.trim().is_empty() => text.as_str(),
-            Content::Image { .. } => "（截图已省略）",
+            Content::Image => "（截图已省略）",
             _ => continue,
         };
         if !output.is_empty() {
@@ -43,8 +64,8 @@ pub(super) fn render(content: &[Content], failed: bool) -> String {
     if failed { format!("执行失败：{preview}") } else { preview }
 }
 
-fn user_text(message: &AgentMessage) -> Option<&str> {
-    let Message::User { content, .. } = message.as_llm()? else { return None };
+fn user_text(message: &Message) -> Option<&str> {
+    let Message::User { content, .. } = message else { return None };
     match content.as_slice() {
         [Content::Text { text }] => Some(text),
         _ => None,
@@ -52,9 +73,9 @@ fn user_text(message: &AgentMessage) -> Option<&str> {
 }
 
 // Never match by tool name alone. Compaction can remove entire turns, and ids can repeat.
-pub(super) fn recover(items: &mut [Item], history: &[AgentMessage]) {
+pub(super) fn recover(items: &mut [Item], history: &[Message]) {
     let mut turns = HashMap::new();
-    for turn in history.chunk_by(|_, next| !matches!(next.as_llm(), Some(Message::User { .. }))) {
+    for turn in history.chunk_by(|_, next| !matches!(next, Message::User { .. })) {
         if let Some(text) = user_text(&turn[0]) {
             turns.entry(text).and_modify(|entry| *entry = None).or_insert(Some(turn));
         }
@@ -83,7 +104,7 @@ pub(super) fn recover(items: &mut [Item], history: &[AgentMessage]) {
         }
         let mut calls = Vec::new();
         let mut results = HashMap::new();
-        for message in history.iter().filter_map(AgentMessage::as_llm) {
+        for message in history.iter() {
             match message {
                 Message::Assistant { content, .. } => {
                     for part in content {
@@ -119,13 +140,12 @@ pub(super) fn recover(items: &mut [Item], history: &[AgentMessage]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yoagent::types::{StopReason, Usage};
 
     #[test]
     fn previews_hide_sensitive_values_and_binary_data() {
         let text = "https://example.org/auth?token=secret1#secret2\nAuthorization: Bearer secret3\napi_key=secret4\nCookie: session=secret5\n{\"access_token\":\"secret6\"}";
         let output = render(
-            &[Content::Text { text: text.into() }, Content::Image { data: "photo-data".into(), mime_type: "image/png".into() }],
+            &[Content::Text { text: text.into() }, Content::Image],
             true,
         );
         assert!(output.starts_with("执行失败：https://example.org/auth?…"));
@@ -146,23 +166,15 @@ mod tests {
     fn old_results_are_joined_by_call_id_and_never_guessed() {
         let action = Item::Action { text: "点击".into(), result: None };
         let user = Item::User { text: "继续".into() };
-        let call = |id| Content::tool_call(id, "click", serde_json::json!({}));
-        let result = |id: &str| {
-            Message::ToolResult {
-                tool_call_id: id.into(),
-                tool_name: "click".into(),
-                content: vec![Content::Text { text: id.into() }],
-                is_error: false,
-                timestamp: 0,
-            }
-            .into()
-        };
-        let history = vec![
-            Message::user("继续").into(),
-            Message::assistant(vec![call("a"), call("b")], StopReason::ToolUse, "m", "p", Usage::default()).into(),
-            result("b"),
-            result("a"),
-        ];
+        let history = serde_json::from_value::<Vec<Message>>(serde_json::json!([
+            {"role": "user", "content": [{"type":"text","text":"继续"}]},
+            {"role": "assistant", "content": [
+                {"type":"toolCall","id":"a","name":"click","arguments":{}},
+                {"type":"toolCall","id":"b","name":"click","arguments":{}}
+            ]},
+            {"role":"toolResult","toolCallId":"b","toolName":"click","content":[{"type":"text","text":"b"}],"isError":false},
+            {"role":"toolResult","toolCallId":"a","toolName":"click","content":[{"type":"text","text":"a"}],"isError":false}
+        ])).unwrap();
         let mut items = vec![user.clone(), action.clone(), action.clone()];
         recover(&mut items, &history);
         assert!(matches!(&items[1], Item::Action {result:Some(text), ..} if text == "a"));

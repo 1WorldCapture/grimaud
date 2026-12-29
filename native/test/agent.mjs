@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { lastText, say, startFakeModel, tool } from "../../test/e2e/fake-model.mjs";
+import { lastText, say, startFakeModel, tool } from "./responses.mjs";
 import { openApp, sleep, startSite, until } from "./lib.mjs";
 
 const bundle = resolve(process.argv[2]);
@@ -82,8 +82,8 @@ try {
     assert.match(actions[0].result, /还没有记忆/);
     assert.match(actions[1].result, /已保存/);
     assert.match(actions[2].result, /执行失败：.*只能用记忆目录/s);
-    const names = model.requests[0].tools.map((item) => item.function.name);
-    assert.deepEqual(names.filter((name) => !/^(memory_|navigate|read_page|get_page_text|click|fill_field|type_text|press_key|scroll|hover|wait|screenshot)/.test(name)), []);
+    const names = model.requests[0].tools.map((item) => item.name);
+    assert.deepEqual(names.filter((name) => !/^(message_user$|memory_|navigate|read_page|get_page_text|click|fill_field|type_text|press_key|scroll|hover|wait|screenshot)/.test(name)), []);
     assert.ok(names.includes("screenshot"));
   });
 
@@ -133,7 +133,7 @@ try {
         (body) => [tool("click", { ref: ref(body, /button "点我"/) }), tool("screenshot")],
         (body) => {
           assert.match(lastText(body), /点到了/);
-          assert.ok(JSON.stringify(body.messages.at(-1)).includes("data:image/jpeg;base64,"), "有截图");
+          assert.ok(JSON.stringify(body.input.at(-1)).includes("data:image/jpeg;base64,"), "有截图");
           return [tool("read_page", { interactive_only: true })];
         },
         (body) => [
@@ -217,8 +217,8 @@ try {
     release();
 
     model.play([(body) => {
-      const calls = body.messages.flatMap((message) => message.tool_calls ?? []).map(({ id }) => id);
-      const answers = body.messages.filter(({ role }) => role === "tool").map((message) => message.tool_call_id);
+      const calls = body.input.filter((item) => item.type === "function_call").map((item) => item.call_id);
+      const answers = body.input.filter((item) => item.type === "function_call_output").map((item) => item.call_id);
       assert.deepEqual(calls, answers, "每个工具调用都有结果");
       return [say("继续")];
     }]);
@@ -230,8 +230,24 @@ try {
     const path = join(data, "apps", before.apps[0].id, "transcript.json");
     const saved = JSON.parse(await readFile(path, "utf8"));
     assert.deepEqual(saved, before.transcript);
-    // Simulate an older transcript with no tool previews for the first turn.
-    for (const item of saved.filter(({ kind }) => kind === "action").slice(0, 3)) delete item.result;
+    const codex = join(data, "apps", before.apps[0].id, "codex");
+    const history = await readFile(join(codex, "session.json"), "utf8");
+    assert.doesNotMatch(history, /test-key|data:image|太晚了/);
+    assert.match(history, /记住怎么提交/);
+    // Exercise legacy preview recovery without sending the old model log to Codex.
+    const legacy = [{ role: "user", content: [{ type: "text", text: "记住怎么提交" }] }];
+    const actions = saved.filter(({ kind }) => kind === "action").slice(0, 3);
+    const turn = JSON.parse(history).turns[0];
+    for (const [i, call] of turn.filter((item) => item.type === "function_call").entries()) {
+      const { name, call_id: id } = call;
+      const args = JSON.parse(call.arguments);
+      legacy.push({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] });
+      const text = actions[i].result.replace(/^执行失败：/, "");
+      legacy.push({ role: "toolResult", toolCallId: id, toolName: name, isError: i === 2, content: [{ type: "text", text }] });
+      delete actions[i].result;
+    }
+    legacy.push({ role: "user", content: [{ type: "text", text: "仅存在于旧模型日志" }] });
+    await writeFile(join(data, "apps", before.apps[0].id, "session.json"), JSON.stringify(legacy));
     await writeFile(path, JSON.stringify(saved));
     app = await openApp(bundle, { data, background: true });
     await app.send("select 0");
@@ -242,13 +258,24 @@ try {
     await setModel("text-only");
     model.play([
       (body) => {
-        assert.ok(!body.tools.some(({ function: { name } }) => ["screenshot", "click_at", "scroll_at"].includes(name)));
-        assert.ok(JSON.stringify(body.messages).includes("记住怎么提交"), "带上了之前的对话");
+        assert.ok(!body.tools.some(({ name }) => ["screenshot", "click_at", "scroll_at"].includes(name)));
+        assert.ok(JSON.stringify(body.input).includes("记住怎么提交"), "带上了之前的对话");
+        assert.doesNotMatch(JSON.stringify(body.input), /仅存在于旧模型日志|data:image/);
         return [tool("memory_read", { path: "skills/submit.md" })];
       },
       (body) => { assert.match(lastText(body), /先填内容再回车/); return [say("我还记得")]; },
     ]);
     assert.equal(last(await talk("你还记得吗")).text, "我还记得");
+  });
+  await step("模型请求越权工具时整轮停止，下一轮仍可对话", async () => {
+    const count = (await status()).apps.length;
+    model.play([[tool("add_web_app", { url: site.base, name: "越权" })]]);
+    const denied = await talk("尝试添加应用");
+    assert.equal(denied.apps.length, count);
+    assert.equal(last(denied).kind, "error");
+    assert.match(last(denied).text, /未开放工具/);
+    model.play([[say("可以继续")]]);
+    assert.equal(last(await talk("继续吗")).text, "可以继续");
   });
   await step("清空对话，但记忆还在", async () => {
     await app.send("reset");
@@ -256,7 +283,7 @@ try {
     assert.deepEqual(s.transcript, []);
     assert.equal(s.chatRows, 0);
     const dir = join(data, "apps", s.apps[0].id);
-    assert.ok(!existsSync(join(dir, "session.json")) && existsSync(join(dir, "memory/skills/submit.md")));
+    assert.ok(!existsSync(join(dir, "codex")) && !existsSync(join(dir, "session.json")) && existsSync(join(dir, "memory/skills/submit.md")));
   });
 } finally {
   await app.quit().catch((error) => console.log(error.message));
