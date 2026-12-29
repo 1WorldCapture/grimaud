@@ -1,26 +1,29 @@
-//! The conversation: a virtualized message list, tool call cards with approvals, and the
+//! The conversation: a virtualized message list, collapsible actions with approvals, and the
 //! composer.
 
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Window,
+    AnyElement, App, AppContext, BoxShadow, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, Overflow, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
+    base::{Button as PlainButton, SelectableText},
     component::{
-        ActiveTheme, Disableable, IconName, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
+        clipboard::Clipboard,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
         message_scroller::{MessageScroller, MessageScrollerState},
         spinner::Spinner,
         tag::Tag,
-        text::{TextView, TextViewState},
+        text::{TextView, TextViewState, TextViewStyle},
+        tooltip::Tooltip,
         v_flex,
     },
-    div,
+    div, hsla, point,
     prelude::FluentBuilder,
-    px,
+    px, relative, rems,
 };
 use serde_json::{Value, json};
 use sewana_core::Interrupt;
@@ -52,6 +55,7 @@ pub const DEFAULT_WELCOME: &str = "有什么可以帮你的？";
 
 /// Hooks for workspaces that own the title bar, accessibility and navigation policy.
 pub struct Embedding {
+    pub format_reply: fn(TextView) -> TextView,
     pub open_link: fn(&str, &mut App),
     pub field: fn(&Entity<TextareaState>, Textarea, &Window, &App) -> AnyElement,
     pub activity: Box<dyn Fn(&ChatMessage, &App) -> AnyElement>,
@@ -68,6 +72,98 @@ pub struct Approval {
     pub reject: &'static str,
 }
 
+const COLUMN: gpui_kit::Pixels = px(744.);
+
+fn command(call: &ToolCallState) -> Option<&str> {
+    call.name.strip_prefix("运行命令：")
+}
+
+fn exit_code(call: &ToolCallState) -> Option<i64> {
+    command(call)?;
+    call.result.as_deref()?.lines().next()?.strip_prefix("退出码 ")?.parse().ok()
+}
+
+fn failed_call(call: &ToolCallState) -> bool {
+    call.result.as_deref().is_some_and(|text| text.starts_with("执行失败："))
+        || exit_code(call).is_some_and(|code| code != 0)
+}
+
+fn duration_secs(first: &ToolCallState, last: &ToolCallState) -> Option<u64> {
+    let seconds = last.finished?.at_ms?.checked_sub(first.started.at_ms?)? / 1000;
+    (seconds > 0).then_some(seconds)
+}
+
+fn secondary(cx: &App) -> gpui_kit::Hsla {
+    if cx.theme().is_dark() { cx.theme().muted_foreground } else { gpui_kit::rgb(0x797c80).into() }
+}
+
+fn tool_output(call: &ToolCallState, result: &str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = secondary(cx);
+    let id = &call.id;
+    let cmd = command(call);
+    let success = call.status == ToolCallStatus::Completed
+        && !failed_call(call)
+        && result != "已停止"
+        && (cmd.is_none() || exit_code(call) == Some(0));
+    let output = if let Some(cmd) = cmd {
+        let text = if success {
+            result.strip_prefix("退出码 0").unwrap_or(result).trim_start_matches('\n')
+        } else {
+            result
+        };
+        format!("$ {cmd}\n{text}").trim_end().to_string()
+    } else {
+        match serde_json::from_str::<Value>(result) {
+            Ok(value @ (Value::Object(_) | Value::Array(_))) => {
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            }
+            _ => result.to_owned(),
+        }
+    };
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(theme.foreground.opacity(0.10))
+        .bg(theme.foreground.opacity(0.055))
+        .px_2()
+        .py_1()
+        .gap_1()
+        .text_size(px(12.5))
+        .text_color(theme.foreground.opacity(0.74))
+        .font_weight(FontWeight::NORMAL)
+        .child(
+            h_flex().justify_between().child(if cmd.is_some() { "Shell" } else { "操作结果" }).child(
+                Clipboard::new(format!("copy-output-{id}"))
+                    .small()
+                    .tooltip("复制输出")
+                    .accessibility_label("复制输出")
+                    .value(output.clone()),
+            ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("tool-output-{}", call.id)))
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .line_height(px(20.))
+                .font_family(theme.mono_font_family.clone())
+                .child(SelectableText::new(SharedString::from(format!("output-text-{id}")), output)),
+        )
+        .when(success, |el| {
+            el.child(
+                h_flex()
+                    .justify_end()
+                    .gap_1()
+                    .text_color(muted)
+                    .child(Icon::new(IconName::Check).xsmall())
+                    .child("成功"),
+            )
+        })
+}
+
 pub struct ChatView {
     pub embedding: Option<Embedding>,
     model: Entity<ThreadModel>,
@@ -77,6 +173,7 @@ pub struct ChatView {
     renderers: ToolRenderers,
     /// Per-message markdown state, fed incrementally while text streams.
     texts: HashMap<String, Entity<TextViewState>>,
+    groups: HashSet<String>,
     expanded: HashSet<String>,
     collapsed: HashSet<String>,
     /// Interrupts answered locally but not yet sent (several may be pending at once).
@@ -108,11 +205,21 @@ impl ChatView {
                 .submit_on_enter(true)
         });
         let subscriptions = vec![
+            cx.observe_in(&scroller, window, |_, scroller, window, cx| {
+                // Expanding a row can create overflow only after the list measures it.
+                let before = scroller.read(cx).is_scrolled_up();
+                cx.on_next_frame(window, move |this, _, cx| {
+                    if before != this.scroller.read(cx).is_scrolled_up() {
+                        cx.notify();
+                    }
+                });
+                cx.notify();
+            }),
             cx.subscribe(&model, |this, _, event: &ThreadChanged, cx| this.on_thread_changed(event, cx)),
-            cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.submit(window, cx);
-                }
+            cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }),
         ];
         ChatView {
@@ -123,6 +230,7 @@ impl ChatView {
             composer,
             renderers,
             texts: HashMap::new(),
+            groups: HashSet::new(),
             expanded: HashSet::new(),
             collapsed: HashSet::new(),
             answered: HashMap::new(),
@@ -156,7 +264,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// What an empty chat shows: a line of text, and messages to send with one click.
+    /// What an empty chat shows: a line of text, and suggested drafts.
     pub fn set_welcome<S: Into<SharedString>>(
         &mut self,
         text: impl Into<SharedString>,
@@ -223,6 +331,7 @@ impl ChatView {
         }
         if event.changes.iter().any(|c| matches!(c, Change::Messages)) {
             self.texts.clear();
+            self.groups.clear();
             self.expanded.clear();
             self.collapsed.clear();
             self.answered.clear();
@@ -238,7 +347,7 @@ impl ChatView {
             self.answered.retain(|id, _| pending.contains(id));
         }
         let thread = &self.model.read(cx).thread;
-        let new_layout = RowLayout::build(thread);
+        let new_layout = RowLayout::with_groups(thread, &self.groups);
         let old_len = self.layout.len();
         let mut touched: Vec<usize> =
             event.changes.iter().flat_map(|c| new_layout.affected(thread, c)).collect();
@@ -310,31 +419,59 @@ impl ChatView {
             return div().into_any_element();
         };
         let body = match &row {
-            Row::Message(id) => self.render_message(id, cx),
-            Row::MessagePart(id, k) => match self.model.read(cx).thread.message(id).cloned() {
-                Some(message) => {
-                    let state = self.part_state(&message, *k, cx);
-                    div().w_full().child(self.text_view(TextView::new(&state))).into_any_element()
-                }
-                None => div().into_any_element(),
-            },
+            Row::Message(id) => self.render_message(id, 0, ix, cx),
+            Row::MessagePart(id, k) => self.render_message(id, *k, ix, cx),
             Row::Reasoning(id) => self.render_reasoning(id, cx),
-            Row::ToolCall(id) => self.render_tool_call(id, window, cx),
+            Row::ToolGroup { calls, working } => self.render_group(calls, *working, cx),
+            Row::ToolCall(id) => {
+                let nested =
+                    ix > 0 && matches!(self.layout.rows[ix - 1], Row::ToolGroup { .. } | Row::ToolCall(_));
+                self.render_tool_call(id, nested, window, cx)
+            }
             Row::Subagent(id) => self.render_subagent(id, cx),
             Row::RunNotice(id) => self.render_notice(id, cx),
             Row::Working => h_flex()
                 .gap_2()
-                .text_sm()
+                .text_size(px(13.))
                 .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().small())
-                .child("正在工作…")
+                .child(Spinner::new().xsmall())
+                .child("正在思考…")
                 .into_any_element(),
         };
         let gap = self.layout.spacing_after(ix);
-        div().w_full().max_w(px(860.)).mx_auto().px_4().pb(px(gap)).child(body).into_any_element()
+        div().w_full().max_w(COLUMN).mx_auto().px(px(18.)).pb(px(gap)).child(body).into_any_element()
     }
 
-    fn render_message(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn reply(&self, state: &Entity<TextViewState>) -> TextView {
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(Overflow::Scroll);
+        let style = TextViewStyle::default()
+            .paragraph_gap(rems(1.1))
+            .heading_font_size(|level, _| {
+                px(match level {
+                    1 => 20.,
+                    2 => 17.,
+                    3 => 15.5,
+                    _ => 14.,
+                })
+            })
+            .table(table);
+        let view = self
+            .text_view(TextView::new(state))
+            .text_size(px(14.))
+            .font_weight(FontWeight::LIGHT)
+            .line_height(px(24.))
+            // Give short items more breathing room without adding blank lines to the Markdown.
+            .list_style(StyleRefinement::default().pb(px(6.)))
+            .style(style)
+            .stream_fade(true);
+        match &self.embedding {
+            Some(host) => (host.format_reply)(view),
+            None => view,
+        }
+    }
+
+    fn render_message(&mut self, id: &str, k: usize, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(message) = self.model.read(cx).thread.message(id).cloned() else {
             return div().into_any_element();
         };
@@ -343,17 +480,31 @@ impl ChatView {
             Role::User => {
                 let state = self.text_state(&message, cx);
                 h_flex()
+                    .group("user-message")
                     .w_full()
                     .justify_end()
+                    .gap_1()
+                    .child(
+                        div().invisible().group_hover("user-message", |el| el.visible()).child(
+                            Clipboard::new(format!("copy-{id}"))
+                                .small()
+                                .tooltip("复制提问")
+                                .accessibility_label("复制提问")
+                                .value(message.content),
+                        ),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("msg-{}", message.id)))
-                            .max_w(px(620.))
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
+                            .min_w_0()
+                            .max_w(relative(0.86))
+                            .px(px(14.))
+                            .py(px(9.))
+                            .rounded(px(18.))
+                            .bg(theme.foreground.opacity(0.055))
+                            .text_size(px(14.))
+                            .line_height(px(23.))
+                            .font_weight(FontWeight::LIGHT)
                             .child(self.text_view(TextView::new(&state))),
                     )
                     .into_any_element()
@@ -378,11 +529,24 @@ impl ChatView {
                     .into_any_element()
             }
             _ => {
-                let state = self.text_state(&message, cx);
-                div()
-                    .id(SharedString::from(format!("msg-{}", message.id)))
+                let state = self.part_state(&message, k, cx);
+                let last = !matches!(self.layout.rows.get(ix + 1), Some(Row::MessagePart(..)));
+                v_flex()
+                    .id(SharedString::from(format!("msg-{}", part_key(id, k))))
                     .w_full()
-                    .child(self.text_view(TextView::new(&state)))
+                    .min_w_0()
+                    .child(self.reply(&state))
+                    .when(last && !message.streaming, |el| {
+                        el.child(
+                            h_flex().mt_2().ml(px(-4.)).child(
+                                Clipboard::new(format!("copy-{id}"))
+                                    .small()
+                                    .tooltip("复制完整回答")
+                                    .accessibility_label("复制完整回答")
+                                    .value(message.content),
+                            ),
+                        )
+                    })
                     .into_any_element()
             }
         }
@@ -442,7 +606,91 @@ impl ChatView {
             .cloned()
     }
 
-    fn render_tool_call(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn toggle_group(&mut self, first: &str, cx: &mut Context<Self>) {
+        if !self.groups.remove(first) {
+            self.groups.insert(first.to_owned());
+        }
+        let layout = RowLayout::with_groups(&self.model.read(cx).thread, &self.groups);
+        let start = layout.rows.iter().zip(&self.layout.rows).take_while(|(a, b)| a == b).count();
+        let delta = layout.len().abs_diff(self.layout.len());
+        let opening = layout.len() > self.layout.len();
+        self.scroller.update(cx, |state, cx| {
+            let anchor = state.logical_scroll_top();
+            if opening {
+                state.splice(start..start, delta, cx);
+                // Keep the disclosure in sight even when following a very long tail.
+                state.scroll_to_offset(anchor, cx);
+            } else {
+                state.splice(start..start + delta, 0, cx);
+            }
+        });
+        self.layout = layout;
+        cx.notify();
+    }
+
+    fn render_group(&self, calls: &[String], working: bool, cx: &Context<Self>) -> AnyElement {
+        let thread = &self.model.read(cx).thread;
+        let first = calls[0].clone();
+        let open = self.groups.contains(&first);
+        let actions = || calls.iter().filter_map(|id| thread.tool_call(id));
+        let failed = actions().filter(|call| failed_call(call)).count();
+        let active = actions().find(|call| call.is_open());
+        let stopped = actions()
+            .any(|call| call.status == ToolCallStatus::Abandoned || call.result.as_deref() == Some("已停止"));
+        let mut label = if let Some(call) = active {
+            format!("正在{}", call.name.split('：').next().unwrap_or_default())
+        } else if working {
+            format!("正在处理 · 已执行 {} 步", calls.len())
+        } else if stopped {
+            format!("已停止 · {} 步", calls.len())
+        } else if actions().all(|call| command(call).is_some()) {
+            format!("已运行 {} 条命令", calls.len())
+        } else {
+            format!("已执行 {} 步操作", calls.len())
+        };
+        if !working
+            && active.is_none()
+            && let (Some(start), Some(end)) =
+                (actions().next(), actions().max_by_key(|c| c.finished.map(|t| t.seq)))
+            && let Some(secs) = duration_secs(start, end)
+        {
+            label.push_str(&format!(" · 用时 {secs} 秒"));
+        }
+        let theme = cx.theme();
+        PlainButton::new(format!("actions-{first}"))
+            .justify_start()
+            .aria_expanded(open)
+            .accessibility_label(if failed > 0 {
+                format!("{label}，{failed} 步失败")
+            } else {
+                label.clone()
+            })
+            .cursor_pointer()
+            .h(px(28.))
+            .gap_1p5()
+            .text_size(px(13.5))
+            .text_color(secondary(cx))
+            .hover(|el| el.text_color(theme.foreground))
+            .when(working || active.is_some(), |el| el.child(Spinner::new().xsmall()))
+            .when(!working && active.is_none(), |el| {
+                el.child(Icon::new(IconName::SquareTerminal).size(px(16.)))
+            })
+            .child(div().min_w_0().truncate().child(label))
+            .when(failed > 0, |el| {
+                el.child(div().flex_shrink_0().text_color(theme.danger).child(format!("{failed} 步失败")))
+            })
+            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&first, cx)))
+            .into_any_element()
+    }
+
+    fn render_tool_call(
+        &mut self,
+        id: &str,
+        nested: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let model = self.model.read(cx);
         let Some(call) = model.thread.tool_call(id).cloned() else {
             return div().into_any_element();
@@ -458,54 +706,76 @@ impl ChatView {
 
         let status: AnyElement = match call.status {
             ToolCallStatus::Streaming | ToolCallStatus::Called => Spinner::new().xsmall().into_any_element(),
-            ToolCallStatus::AwaitingApproval => {
-                Tag::warning().small().child("等待确认").into_any_element()
-            }
-            ToolCallStatus::AwaitingClient => {
-                Tag::info().small().child("等待客户端").into_any_element()
-            }
+            ToolCallStatus::AwaitingApproval => Tag::warning().small().child("等待确认").into_any_element(),
+            ToolCallStatus::AwaitingClient => Tag::info().small().child("等待客户端").into_any_element(),
             ToolCallStatus::Completed if call.result.as_deref() == Some("") => {
                 Tag::secondary().small().child("历史").into_any_element()
             }
-            ToolCallStatus::Completed if call.result.as_deref().is_some_and(|text| text.starts_with("执行失败：")) => {
+            ToolCallStatus::Completed if failed_call(&call) => {
                 div().text_color(theme.danger).child(IconName::TriangleAlert).into_any_element()
             }
             ToolCallStatus::Completed if call.result.as_deref() == Some("已停止") => {
                 Tag::secondary().small().child("已停止").into_any_element()
             }
-            ToolCallStatus::Completed => {
-                div().text_color(theme.success).child(IconName::CircleCheck).into_any_element()
-            }
+            ToolCallStatus::Completed => div().into_any_element(),
             ToolCallStatus::Abandoned => Tag::secondary().small().child("已停止").into_any_element(),
         };
         let key = id.to_string();
-        let header = h_flex()
-            .id(SharedString::from(format!("tool-{id}")))
-            .gap_2()
-            .px_3()
-            .py_2()
+        let title = match command(&call) {
+            Some(cmd) if call.is_open() => format!("正在运行 {cmd}"),
+            Some(cmd) if call.status == ToolCallStatus::Completed => match duration_secs(&call, &call) {
+                Some(secs) => format!("已在 {secs} 秒内运行 {cmd}"),
+                None => format!("已运行 {cmd}"),
+            },
+            _ if summary.is_empty() => call.name.clone(),
+            _ => format!("{}  {summary}", call.name),
+        };
+        let muted = secondary(cx);
+        let header = PlainButton::new(format!("tool-{id}"))
+            .justify_start()
+            .line_height(px(20.))
+            .aria_expanded(open)
+            .accessibility_label(call.name.clone())
+            .gap_1p5()
+            .py_1p5()
+            .rounded_md()
+            .text_size(px(13.))
+            .text_color(muted)
+            .hover(|el| el.text_color(theme.foreground.opacity(0.74)))
             .cursor_pointer()
-            .child(div().text_color(theme.muted_foreground).child(IconName::SquareTerminal))
-            .child(div().min_w_0().truncate().text_sm().font_semibold().child(SharedString::from(call.name.clone())))
+            .child(Icon::new(IconName::SquareTerminal).size(px(16.)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(summary)),
+                    .when(!open || command(&call).is_some(), |el| el.truncate())
+                    .child(title),
             )
             .child(status)
-            .child(div().text_color(theme.muted_foreground).child(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(!open && !awaiting, |el| {
+                        el.invisible().group_hover("tool-header", |el| el.visible())
+                    })
+                    .child(
+                        Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .size(px(14.)),
+                    ),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let set = if awaiting { &mut this.collapsed } else { &mut this.expanded };
                 if !set.remove(&key) {
                     set.insert(key.clone());
+                }
+                if let Some(ix) = this.layout.position(&Row::ToolCall(key.clone())) {
+                    this.scroller.update(cx, |state, cx| {
+                        let anchor = state.logical_scroll_top();
+                        state.remeasure_items(ix..ix + 1, cx);
+                        if !open {
+                            state.scroll_to_offset(anchor, cx);
+                        }
+                    });
                 }
                 cx.notify();
             }));
@@ -527,41 +797,31 @@ impl ChatView {
                 }
                 parts
             };
-            let mut body = v_flex().gap_2().px_3().pb_3();
+            let mut body = v_flex().gap_2().pt_1().pb_2();
             body = match custom {
                 Some(el) => body.child(el),
                 None => body.children(generic()),
             };
             if call.result.as_deref() == Some("") {
-                body = body.child(div().text_sm().text_color(theme.muted_foreground)
-                    .child("这次调用只保留了操作记录，无法恢复结果。"));
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("这次调用只保留了操作记录，无法恢复结果。"),
+                );
             }
             if let Some(result) = call.result.as_ref().filter(|r| !r.trim().is_empty())
                 && !matches!(call.name.as_str(), "read_file" | "ls")
             {
-                let text = match serde_json::from_str::<Value>(result) {
-                    Ok(value @ (Value::Object(_) | Value::Array(_))) => json_block(&value),
-                    _ => fenced("", result),
-                };
-                body = body.child(
-                    v_flex()
-                        .id(SharedString::from(format!("tool-output-{}", call.id)))
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .gap_1()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child("结果"))
-                        .child(self.text_view(TextView::markdown(format!("tool-{}-result", call.id), text)).selectable(true)),
-                );
+                body = body.child(tool_output(&call, result, cx));
             }
             body
         });
 
         let approval = interrupt.map(|interrupt| {
             let answered = self.answered.get(&interrupt.id).copied();
-            let message = interrupt
-                .message
-                .clone()
-                .unwrap_or_else(|| format!("助手想执行「{}」。", call.name));
+            let message =
+                interrupt.message.clone().unwrap_or_else(|| format!("助手想执行「{}」。", call.name));
             let (approve_id, reject_id) = (interrupt.id.clone(), interrupt.id.clone());
             h_flex()
                 .gap_2()
@@ -594,13 +854,12 @@ impl ChatView {
         });
 
         v_flex()
-            .w_full()
-            .rounded_lg()
-            .border_1()
-            .border_color(if awaiting { theme.warning } else { theme.border })
-            .bg(theme.background)
+            .when(awaiting, |el| el.rounded_lg().border_1().border_color(theme.warning))
+            .when(nested && !awaiting, |el| {
+                el.ml(px(8.)).pl(px(15.)).border_l_1().border_color(theme.foreground.opacity(0.09))
+            })
             .overflow_hidden()
-            .child(header)
+            .child(v_flex().group("tool-header").child(header))
             .children(body)
             .children(approval)
             .into_any_element()
@@ -617,13 +876,24 @@ impl ChatView {
                     cx.emit(ChatEvent::Answer { interrupt_id: id.clone(), approved });
                 }))
         };
-        v_flex()
-            .w_full().max_w(px(860.)).mx_auto().px_4().pt_2().flex_shrink_0()
-            .child(v_flex().p_3().gap_2().rounded_lg().border_1()
-                .border_color(theme.warning).bg(theme.warning.opacity(0.08))
+        v_flex().w_full().max_w(COLUMN).mx_auto().px_4().pt_2().flex_shrink_0().child(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.warning)
+                .bg(theme.warning.opacity(0.08))
                 .child(div().font_semibold().child(request.title))
                 .child(div().text_sm().text_color(theme.muted_foreground).child(request.detail))
-                .child(h_flex().gap_2().justify_end().child(button(false).outline()).child(button(true).primary())))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(button(false).outline())
+                        .child(button(true).primary()),
+                ),
+        )
     }
 
     fn answer(&mut self, interrupt_id: String, approved: bool, cx: &mut Context<Self>) {
@@ -731,6 +1001,131 @@ impl ChatView {
             .child(div().flex_1().child(SharedString::from(text)))
             .into_any_element()
     }
+
+    fn render_composer(
+        &self,
+        running: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let disabled = !running && (!self.connected || self.composer.read(cx).value().trim().is_empty());
+        let label = if running { "停止生成" } else { "发送消息" };
+        let accent = if theme.is_dark() { gpui_kit::rgb(0x437ce0) } else { gpui_kit::rgb(0x2964cc) };
+        let send = PlainButton::new(if running { "stop" } else { "send" })
+            .accessibility_label(label)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .size(px(28.))
+            .rounded_full()
+            .flex_shrink_0()
+            .disabled(disabled)
+            .bg(accent)
+            .text_color(gpui_kit::white())
+            .when(disabled, |el| el.bg(theme.foreground.opacity(0.18)).text_color(theme.popover))
+            .when(!disabled, |el| el.hover(|el| el.bg(gpui_kit::rgb(0x2056b8))))
+            .when(running, |el| el.child(div().size(px(10.)).rounded(px(2.)).bg(gpui_kit::white())))
+            .when(!running, |el| el.child(Icon::new(IconName::ArrowUp).size(px(17.))))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if running {
+                    cx.emit(ChatEvent::Cancel);
+                } else {
+                    this.submit(window, cx);
+                }
+                this.composer.update(cx, |state, cx| state.focus(window, cx));
+            }));
+
+        let input = Textarea::new(&self.composer)
+            .appearance(false)
+            .text_size(px(14.))
+            .line_height(px(21.))
+            .font_weight(FontWeight::LIGHT)
+            .disabled(!self.connected);
+        let input = match &self.embedding {
+            Some(host) => (host.field)(&self.composer, input, window, cx),
+            None => input.into_any_element(),
+        };
+        let jump = self.scroller.read(cx).is_scrolled_up();
+        let shadow = if theme.is_dark() { 0.22 } else { 0.065 };
+        let frame = v_flex()
+            .w_full()
+            .rounded(px(22.))
+            .border_1()
+            .border_color(theme.foreground.opacity(if theme.is_dark() { 0.15 } else { 0.075 }))
+            .bg(theme.popover)
+            .shadow(vec![
+                BoxShadow {
+                    color: hsla(0., 0., 0., shadow),
+                    offset: point(px(0.), px(-2.)),
+                    blur_radius: px(30.),
+                    spread_radius: px(-4.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hsla(0., 0., 0., shadow * 0.6),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(6.),
+                    spread_radius: px(-1.),
+                    inset: false,
+                },
+            ])
+            // Let the textarea measure wrapped lines at the full width, independent of the controls.
+            .child(div().w_full().px(px(3.)).pt(px(5.)).child(input))
+            .child(
+                h_flex()
+                    .w_full()
+                    .pl(px(13.))
+                    .pr(px(8.))
+                    .pb(px(8.))
+                    .pt(px(2.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .cursor_text()
+                            .text_size(px(11.5))
+                            .text_color(secondary(cx))
+                            .child("Shift + Enter 换行")
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.focus_handle(cx).focus(window, cx);
+                                }),
+                            ),
+                    )
+                    .child(send),
+            );
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .max_w(COLUMN)
+            .mx_auto()
+            .px(px(14.))
+            .pb(px(10.))
+            .pt_2()
+            .gap_2()
+            .when(jump, |el| {
+                el.child(
+                    h_flex().justify_center().child(
+                        Button::new("latest")
+                            .ghost()
+                            .small()
+                            .rounded(px(14.))
+                            .icon(IconName::ArrowDown)
+                            .label("回到最新消息")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.scroller.update(cx, |state, cx| state.scroll_to_end(cx));
+                            })),
+                    ),
+                )
+            })
+            .when(!self.connected, |el| {
+                el.child(div().text_xs().text_color(theme.muted_foreground).child("请先连接助手"))
+            })
+            .child(frame)
+    }
 }
 
 impl Focusable for ChatView {
@@ -746,13 +1141,16 @@ impl Render for ChatView {
         let running = thread.is_running();
         let empty = self.layout.is_empty();
         let view = cx.entity().downgrade();
+        let surface = if theme.is_dark() { theme.background } else { theme.popover };
         let list = MessageScroller::new("chat-list", self.scroller.clone(), move |ix, window, cx| {
             view.upgrade()
                 .map(|view| view.update(cx, |this, cx| this.render_row(ix, window, cx)))
                 .unwrap_or_else(|| div().into_any_element())
         })
         // Rows space themselves (see RowLayout::spacing_after).
-        .with_jump_button_label("回到最新消息")
+        .jump_button(false)
+        .with_bottom_fade(surface)
+        .with_list_style(StyleRefinement::default().px_0().pt_3().pb_3())
         .with_row_style(StyleRefinement::default().pb_0())
         .size_full();
 
@@ -772,53 +1170,17 @@ impl Render for ChatView {
                     .child(self.subtitle.clone()),
             );
 
-        let send = if running {
-            Button::new("stop")
-                .small()
-                .danger()
-                .icon(IconName::Pause)
-                .label("停止")
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ChatEvent::Cancel)))
-        } else {
-            Button::new("send")
-                .small()
-                .primary()
-                .icon(IconName::ArrowUp)
-                .label("发送")
-                .disabled(!self.connected)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit(window, cx)))
-        };
+        let composer = self.render_composer(running, window, cx);
 
-        let input = Textarea::new(&self.composer).appearance(false).disabled(!self.connected);
-        let input = match &self.embedding {
-            Some(host) => (host.field)(&self.composer, input, window, cx),
-            None => input.into_any_element(),
-        };
-        let composer = div().w_full().max_w(px(860.)).mx_auto().px_4().pb_4().pt_2().child(
-            v_flex()
-                .gap_2()
-                .p_2()
-                .rounded_xl()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(input)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(if self.connected {
-                            ""
-                        } else {
-                            "请先连接助手"
-                        }))
-                        .child(send),
-                ),
-        );
-
+        let welcome_action =
+            self.embedding.as_ref().filter(|_| empty).and_then(|host| (host.welcome_action)(cx));
+        let show_suggestions = empty && welcome_action.is_none() && self.composer.read(cx).value().is_empty();
         v_flex()
             .id("chat-view")
+            .when(cfg!(target_os = "macos"), |el| el.font_family("PingFang SC"))
             .size_full()
-            .bg(theme.background)
+            .bg(surface)
+            .when(!theme.is_dark(), |el| el.text_color(gpui_kit::rgb(0x202124)))
             .when(self.embedding.is_none(), |el| el.child(header))
             .child(div().flex_1().min_h_0().relative().child(list).when(empty, |el| {
                 el.child(
@@ -828,22 +1190,35 @@ impl Render for ChatView {
                         .items_center()
                         .justify_center()
                         .gap_2()
-                        .text_color(theme.muted_foreground)
-                        .child(div().text_2xl().child(IconName::Bot))
                         .px_4()
-                        .child(div().text_sm().text_center().child(self.welcome.clone()))
-                        .children(self.embedding.as_ref().and_then(|host| (host.welcome_action)(cx)))
-                        .children(self.suggestions.iter().enumerate().map(|(ix, text)| {
-                            let message = text.clone();
-                            Button::new(("suggestion", ix))
-                                .small()
-                                .outline()
-                                .label(text.clone())
-                                .disabled(!self.connected)
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(ChatEvent::Send(message.to_string()))
-                                }))
-                        })),
+                        .child(
+                            div()
+                                .mb_2()
+                                .text_size(px(19.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_center()
+                                .child(self.welcome.clone()),
+                        )
+                        .children(welcome_action)
+                        .children(self.suggestions.iter().filter(|_| show_suggestions).enumerate().map(
+                            |(ix, text)| {
+                                let message = text.clone();
+                                Button::new(("suggestion", ix))
+                                    .rounded(px(16.))
+                                    .outline()
+                                    .label(text.clone())
+                                    .tooltip("填入输入框")
+                                    .disabled(!self.connected)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        this.composer.update(cx, |state, cx| {
+                                            // Inserting into the empty draft leaves the caret after the suggestion.
+                                            state.insert(message.clone(), window, cx);
+                                            state.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                            },
+                        )),
                 )
             }))
             .when_some(self.embedding.as_ref().and_then(|host| (host.approval)(cx)), |el, request| {
@@ -872,5 +1247,38 @@ pub fn approval_payload(approved: bool) -> Value {
         json!({ "approved": true })
     } else {
         json!({ "approved": false, "reason": "Rejected in Sewana" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sewana_core::Event;
+
+    #[test]
+    fn command_status_and_elapsed_time_require_real_results() {
+        let mut thread = Thread::new("chat");
+        for (at, event) in [
+            (1000, r#"{"type":"TOOL_CALL_START","toolCallId":"c","toolCallName":"运行命令：pwd"}"#),
+            (1050, r#"{"type":"TOOL_CALL_END","toolCallId":"c"}"#),
+            (
+                5300,
+                r#"{"type":"TOOL_CALL_RESULT","messageId":"m","toolCallId":"c","content":"退出码 0\n/path"}"#,
+            ),
+        ] {
+            thread.apply_at(&Event::from_json(event).unwrap(), Some(at));
+        }
+        let mut call = thread.tool_call("c").unwrap().clone();
+        assert_eq!(duration_secs(&call, &call), Some(4));
+        assert_eq!(exit_code(&call), Some(0));
+        assert!(!failed_call(&call));
+        call.result = Some("退出码 1\nerror".into());
+        assert!(failed_call(&call));
+        call.result = Some("执行失败：退出码 0".into());
+        assert!(failed_call(&call));
+        call.result = Some("已停止".into());
+        assert_eq!(exit_code(&call), None);
+        call.started.at_ms = None;
+        assert_eq!(duration_secs(&call, &call), None);
     }
 }

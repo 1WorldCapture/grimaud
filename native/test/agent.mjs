@@ -79,7 +79,9 @@ try {
       (body) => { assert.match(lastText(body), /还没有记忆[^]*已保存/); return [tool("memory_read", { path: "../../../model.json" })]; },
       (body) => { assert.match(lastText(body), /只能用记忆目录/); return [say("**记好了**")]; },
     ]);
+    const before = await status();
     const s = await talk("记住怎么提交");
+    assert.equal(s.chatRows, before.chatRows + 3, "提问、折叠的操作过程和回答各占一行");
     assert.deepEqual(last(s), { kind: "agent", text: "**记好了**" });
     const actions = s.transcript.filter(({ kind }) => kind === "action");
     assert.match(actions[0].result, /还没有记忆/);

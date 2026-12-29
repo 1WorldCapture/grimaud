@@ -1,10 +1,10 @@
 //! The thread a view shows, as a GPUI entity that emits what changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Context, EventEmitter};
 use sewana_core::Event;
-use sewana_store::{Change, Role, RunStatus, Thread};
+use sewana_store::{Change, Role, RunStatus, Thread, ToolCallStatus};
 
 /// One conversation, shared by the chat view and the side panels.
 pub struct ThreadModel {
@@ -86,6 +86,11 @@ pub enum Row {
     /// A later part of a long assistant message (part 0 is the `Message` row).
     MessagePart(String, usize),
     Reasoning(String),
+    /// Consecutive actions, keyed by the first call even as more arrive.
+    ToolGroup {
+        calls: Vec<String>,
+        working: bool,
+    },
     ToolCall(String),
     Subagent(String),
     /// A run that failed or was cancelled.
@@ -102,13 +107,17 @@ pub struct RowLayout {
 }
 
 impl RowLayout {
-    /// Space below row `ix`, in pixels: none inside a split answer, tight between the
+    /// Space below row `ix`, in pixels: a paragraph gap inside a split answer, tight between the
     /// steps of one turn (tool calls, subagents, reasoning), roomier between messages.
     pub fn spacing_after(&self, ix: usize) -> f32 {
-        let step = |row: &Row| matches!(row, Row::ToolCall(_) | Row::Subagent(_) | Row::Reasoning(_));
+        let step = |row: &Row| {
+            matches!(row, Row::ToolGroup { .. } | Row::ToolCall(_) | Row::Subagent(_) | Row::Reasoning(_))
+        };
         match (self.rows.get(ix), self.rows.get(ix + 1)) {
             (_, None) | (None, _) => 0.,
-            (_, Some(Row::MessagePart(..))) => 0.,
+            (_, Some(Row::MessagePart(..))) => 16.,
+            (Some(Row::ToolCall(_) | Row::ToolGroup { .. }), Some(Row::ToolCall(_))) => 0.,
+            (Some(cur), Some(Row::Message(_))) if step(cur) => 16.,
             (Some(cur), Some(next)) if step(cur) && (step(next) || matches!(next, Row::Working)) => 8.,
             (_, Some(Row::Message(_))) => 24.,
             _ => 16.,
@@ -116,8 +125,12 @@ impl RowLayout {
     }
 
     pub fn build(thread: &Thread) -> Self {
+        Self::with_groups(thread, &HashSet::new())
+    }
+
+    pub fn with_groups(thread: &Thread, expanded: &HashSet<String>) -> Self {
         let mut rows = Vec::new();
-        let mut seen_tools = std::collections::HashSet::new();
+        let mut seen_tools = HashSet::new();
         // Where each run's last row is, so a failure notice lands after that run's output.
         let mut run_end: HashMap<String, usize> = HashMap::new();
         for message in thread.main_messages() {
@@ -180,9 +193,8 @@ impl RowLayout {
         for (offset, (at, row)) in notices.into_iter().enumerate() {
             rows.insert((at + offset).min(rows.len()), row);
         }
-        if thread.is_running() && !streaming_text(thread) {
-            rows.push(Row::Working);
-        }
+        let working = thread.is_running() && !streaming_text(thread);
+        let rows = group_actions(thread, rows, expanded, working);
         let index = rows.iter().enumerate().map(|(i, row)| (row.clone(), i)).collect();
         RowLayout { rows, index }
     }
@@ -231,6 +243,46 @@ impl RowLayout {
     }
 }
 
+// Keep the details as separate virtual rows. Interrupts always stay visible.
+fn group_actions(thread: &Thread, rows: Vec<Row>, expanded: &HashSet<String>, working: bool) -> Vec<Row> {
+    let pending = thread.pending_interrupts();
+    let can_group = |id: &String| {
+        thread.tool_call(id).is_some_and(|call| {
+            !matches!(call.status, ToolCallStatus::AwaitingApproval | ToolCallStatus::AwaitingClient)
+                && !pending.iter().any(|i| i.tool_call_id.as_ref() == Some(id))
+        })
+    };
+    let mut visible = Vec::new();
+    let mut actions = Vec::new();
+    for row in rows {
+        match row {
+            Row::ToolCall(id) if can_group(&id) => actions.push(id),
+            other => {
+                push_group(&mut visible, std::mem::take(&mut actions), expanded, false);
+                visible.push(other);
+            }
+        }
+    }
+    if actions.is_empty() && working {
+        visible.push(Row::Working);
+    } else {
+        push_group(&mut visible, actions, expanded, working);
+    }
+    visible
+}
+
+fn push_group(rows: &mut Vec<Row>, calls: Vec<String>, expanded: &HashSet<String>, working: bool) {
+    let Some(first) = calls.first() else { return };
+    if calls.len() == 1 && !working && !expanded.contains(first) {
+        rows.push(Row::ToolCall(first.clone()));
+    } else if expanded.contains(first) {
+        rows.push(Row::ToolGroup { calls: calls.clone(), working });
+        rows.extend(calls.into_iter().map(Row::ToolCall));
+    } else {
+        rows.push(Row::ToolGroup { calls, working });
+    }
+}
+
 fn push_tool(thread: &Thread, call_id: &str, rows: &mut Vec<Row>) {
     rows.push(Row::ToolCall(call_id.to_string()));
     if let Some(sub) = thread.tool_call(call_id).and_then(|c| c.spawned_subagent.clone())
@@ -259,7 +311,7 @@ mod tests {
         ];
         let layout = RowLayout { rows, ..Default::default() };
         let gaps: Vec<f32> = (0..layout.len()).map(|ix| layout.spacing_after(ix)).collect();
-        assert_eq!(gaps, vec![24., 0., 16., 8., 8., 24., 0.]);
+        assert_eq!(gaps, vec![24., 16., 16., 0., 8., 16., 0.]);
     }
 
     use super::*;
@@ -310,8 +362,7 @@ mod tests {
             vec![
                 Row::Message("u1".into()),
                 Row::Message("a1".into()),
-                Row::ToolCall("c1".into()),
-                Row::Working
+                Row::ToolGroup { calls: vec!["c1".into()], working: true }
             ]
         );
         thread.apply(&events(&[r#"{"type":"RUN_ERROR","message":"boom"}"#])[0]);

@@ -205,7 +205,8 @@ impl Conversation {
 
     fn apply(&self, events: Vec<Event>, cx: &mut App) {
         if !events.is_empty() {
-            let batch: Vec<_> = events.into_iter().map(|event| (event, None)).collect();
+            let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+            let batch: Vec<_> = events.into_iter().map(|event| (event, at_ms)).collect();
             self.model.update(cx, |model, cx| model.apply_batch(&batch, cx));
         }
     }
@@ -260,6 +261,30 @@ mod tests {
         assert!(thread.issues.is_empty());
         assert_eq!(RowLayout::build(&thread).len(), 5);
         assert_eq!(serde_json::to_string(&transcript(&thread)).unwrap(), json);
+    }
+
+    #[test]
+    fn action_groups_keep_turn_boundaries_details_and_approvals() {
+        let action = || Item::Action { text: "读取页面".into(), result: Some("内容".into()) };
+        let items = vec![
+            Item::User { text: "先看看".into() }, action(), action(), action(),
+            Item::Agent { text: "查到了".into() }, action(), action(),
+            Item::App { text: "id-1".into() }, Item::Error { text: "已停止".into() },
+        ];
+        let mut thread = restore(items.clone());
+        let layout = RowLayout::build(&thread);
+        assert_eq!(layout.len(), 6);
+        let Row::ToolGroup { calls, working: false } = &layout.rows[1] else { panic!() };
+        assert_eq!(calls.len(), 3);
+        let open = RowLayout::with_groups(&thread, &std::collections::HashSet::from([calls[0].clone()]));
+        assert_eq!(open.len(), 9);
+        assert_eq!(open.rows[2..5], calls.iter().cloned().map(Row::ToolCall).collect::<Vec<_>>());
+        assert_eq!(&open.rows[5..], &layout.rows[2..]);
+        assert_eq!(transcript(&thread), items);
+
+        thread.tool_calls[1].status = ToolCallStatus::AwaitingApproval;
+        let waiting = RowLayout::build(&thread);
+        assert_eq!(waiting.rows[2], Row::ToolCall(calls[1].clone()));
     }
 
     #[test]
