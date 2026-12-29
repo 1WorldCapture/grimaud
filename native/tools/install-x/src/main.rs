@@ -8,10 +8,10 @@ use serde::Deserialize;
 use url::Url;
 
 const FILES: &[(&str, &str)] = &[
-    ("AGENT.md", include_str!("../../../packages/x/AGENT.md")),
-    ("skills/x-search.md", include_str!("../../../packages/x/skills/x-search.md")),
-    ("skills/x-read.md", include_str!("../../../packages/x/skills/x-read.md")),
-    ("skills/x-publish.md", include_str!("../../../packages/x/skills/x-publish.md")),
+    ("AGENTS.md", include_str!("../../../packages/x/AGENTS.md")),
+    (".agents/skills/x-search/SKILL.md", include_str!("../../../packages/x/.agents/skills/x-search/SKILL.md")),
+    (".agents/skills/x-read/SKILL.md", include_str!("../../../packages/x/.agents/skills/x-read/SKILL.md")),
+    (".agents/skills/x-publish/SKILL.md", include_str!("../../../packages/x/.agents/skills/x-publish/SKILL.md")),
 ];
 
 #[derive(Deserialize)]
@@ -72,16 +72,25 @@ fn install(apps: &[App], bots: &Path, id: &str) -> Result<()> {
         "只能安装到已有的 https://x.com 网页应用，请核对应用 ID"
     );
     let bot = bots.join(id);
-    let skills = bot.join("skills");
-    for dir in [bots, &bot, &skills] {
+    for dir in [bots, &bot] {
         ensure!(
             dir.symlink_metadata().is_ok_and(|m| m.is_dir()),
             "需要已有的普通目录，不能使用符号链接：{}",
             dir.display()
         );
     }
+    for name in
+        [".agents", ".agents/skills", ".agents/skills/x-search", ".agents/skills/x-read", ".agents/skills/x-publish"]
+    {
+        let dir = bot.join(name);
+        match dir.symlink_metadata() {
+            Ok(m) => ensure!(m.is_dir(), "需要普通目录：{}", dir.display()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 
-    // Check every conflict and the runtime budget before creating any file.
+    // Check every conflict before creating any file.
     let mut missing = Vec::new();
     for &(name, content) in FILES {
         let path = bot.join(name);
@@ -92,35 +101,14 @@ fn install(apps: &[App], bots: &Path, id: &str) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    check_budget(&bot)?;
+
     for (path, content) in missing {
+        fs::create_dir_all(path.parent().unwrap())?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         options.open(&path)?.write_all(content.as_bytes())?;
     }
-    Ok(())
-}
-
-// Match the Markdown files loaded by src/agent/bot.rs.
-fn check_budget(bot: &Path) -> Result<()> {
-    let mut bytes: u64 = FILES.iter().map(|(_, text)| text.len() as u64).sum();
-    for entry in fs::read_dir(bot.join("skills"))? {
-        let entry = entry?;
-        let mut path = entry.path();
-        if entry.file_type()?.is_dir() {
-            path.push("SKILL.md");
-        } else if path.extension().is_none_or(|ext| ext != "md") || FILES.iter().any(|(name, _)| bot.join(name) == path)
-        {
-            continue;
-        }
-        match path.symlink_metadata() {
-            Ok(m) if m.is_file() => bytes += m.len(),
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-    }
-    ensure!(bytes <= 64 * 1024, "安装后助手指令和技能合计超过 64 KiB，请先精简");
     Ok(())
 }

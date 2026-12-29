@@ -43,7 +43,7 @@
 
 `src/chat.rs` 为每个会话创建一个 `sewana_ui::ChatView`，由组件渲染欢迎页、消息列表、流式 Markdown、工具卡片和输入框。工作台提供标题栏、应用卡片、设置入口、链接检查和 macOS 输入框辅助功能。组件通过 `ChatEvent` 发起发送、停止和授权操作。授权请求可能早于模型调用，所以单独显示在输入框上方，并按请求 ID 校验回答。
 
-磁盘仍使用 `transcript.json` 保存完成的消息，用各助手的 `codex/session.json` 保存近期模型上下文。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
+磁盘仍使用 `transcript.json` 保存完成的消息，每个 Bot 的 `codex/thread.json` 记录对应的原生 Thread 和模型连接，Codex 在共享目录管理会话历史。停止时丢弃未完成的回复。工具记录的可选字段 `result` 保存文字预览，最多取前 4096 个字符，省略截图，隐藏网址查询参数和常见密钥字段。这个过滤只作用于工具卡片，不能保证识别任意文本中的敏感内容。
 
 打开旧对话时，`src/agent/tool_preview.rs` 从同一目录的 `session.json` 恢复可核对的工具返回值。用户消息必须在两边各出现一次，工具摘要和顺序一致，再按调用 ID 和工具名找返回值。缺少上下文或对应关系不明确时保留“历史”标记。打开时只在内存中恢复，随下次正常保存写入，不会重跑工具。
 
@@ -82,6 +82,7 @@ node test/check.mjs dist/Grimaud.app
 node test/session.mjs dist/Grimaud.app
 node test/settings.mjs dist/Grimaud.app
 node test/agent.mjs dist/Grimaud.app
+node test/threads.mjs dist/Grimaud.app
 node test/x-package.mjs dist/Grimaud.app
 node test/providers.mjs dist/Grimaud.app
 node test/dock.mjs dist/Grimaud.app

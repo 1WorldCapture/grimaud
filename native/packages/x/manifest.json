@@ -1,12 +1,16 @@
 {
   "id": "com.grimaud.x",
   "name": "X",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "在 X 搜索话题、阅读公开帖子和讨论、整理来源，按需起草回复。",
   "application": {
     "kind": "web",
     "url": "https://x.com/"
   },
-  "instructions": "AGENT.md",
-  "skills": ["skills/x-search.md", "skills/x-read.md", "skills/x-publish.md"]
+  "instructions": "AGENTS.md",
+  "skills": [
+    ".agents/skills/x-search/SKILL.md",
+    ".agents/skills/x-read/SKILL.md",
+    ".agents/skills/x-publish/SKILL.md"
+  ]
 }

@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::store::{App, Surface};
 
-const ADD_APP: &str = include_str!("skills/add-app.md");
+pub(super) const ADD_APP: &str = include_str!("skills/add-app.md");
 
 pub fn application_prompt(app: &App, vision: bool) -> String {
     let name = &app.name;
@@ -49,15 +49,14 @@ pub fn application_prompt(app: &App, vision: bool) -> String {
 记忆：
 - 开始任务前用 memory_list 看看记过什么，读取和任务有关的文件。
 - 用户的偏好和关于这个应用的事实，记在 notes.md。
-- 你摸索出来、以后还会用到的操作步骤，写成 skills/ 下的 Markdown 文件，一个技能一个文件。以后先照着做，发现过时了就改。
+- 按任务选择 Codex 列出的技能。需要正文时通过 memory_read 读取 .agents/skills/技能目录/SKILL.md。已注入的正文无需重复读取。新技能保存在该路径，文件以包含 name 和 description 的 YAML 前置信息开头。
 - 不要记录密码、验证码等机密。"
     )
 }
 
 /// 主对话的 agent。它会做的事以技能文件的形式加进来，改做法只用改那个文件
 pub fn home_prompt() -> String {
-    format!(
-        "你是 Grimaud 的主助手。Grimaud 让用户不换掉现有应用，就能在同一个地方用上 AI。用户打开 Grimaud 最先看到的就是和你的对话。
+    "你是 Grimaud 的主助手。Grimaud 让用户不换掉现有应用，就能在同一个地方用上 AI。用户打开 Grimaud 最先看到的就是和你的对话。
 
 左边的应用栏放着用户的应用，网页和 Mac 软件都可以。每个应用有自己的助手，会操作那个应用。你负责帮用户把应用加进来，自己不操作应用。
 
@@ -72,8 +71,7 @@ pub fn home_prompt() -> String {
 - 用户的偏好记在 notes.md，用 memory_list 和 memory_read 查看，用 memory_write 更新。只在有用时查看，简单的添加不用先查。
 - 不要记录密码、验证码等机密。
 
-{ADD_APP}"
-    )
+添加应用前使用 add-app 技能，正文尚未载入时用 memory_read 读取 .agents/skills/add-app/SKILL.md。".to_owned()
 }
 
 pub fn describe_call(name: &str, args: &Value) -> String {

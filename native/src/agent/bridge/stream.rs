@@ -117,16 +117,22 @@ impl Output {
     }
 }
 
-pub(super) async fn forward(api: Api, response: &mut reqwest::Response, tx: &Sender, signatures: Signatures) -> Result<()> {
-    if api == Api::Responses {
-        while let Some(chunk) = response.chunk().await? {
-            tx.send(Ok(Frame::data(chunk))).await?;
-        }
-        return Ok(());
+type Order = mpsc::UnboundedSender<(String, String)>;
+
+// Capture model order before concurrent App Server tool dispatch, including after thread/resume.
+fn ordered(order: &Order, item: &Value) -> Result<()> {
+    if item["type"] == "function_call" {
+        order.send((item["call_id"].as_str().context("call id")?.to_owned(), item["name"].as_str().context("tool name")?.to_owned()))?;
     }
+    Ok(())
+}
+
+pub(super) async fn forward(api: Api, response: &mut reqwest::Response, tx: &Sender, signatures: Signatures, order: &Order) -> Result<()> {
     let id = Uuid::new_v4().simple().to_string();
     let msg = format!("msg_{id}");
-    send(tx, json!({"type":"response.created","response":{"id":id,"status":"in_progress"}})).await?;
+    if api != Api::Responses {
+        send(tx, json!({"type":"response.created","response":{"id":id,"status":"in_progress"}})).await?;
+    }
     let mut result = Output::default();
     let mut line = Vec::new();
     let mut data = String::new();
@@ -147,6 +153,16 @@ pub(super) async fn forward(api: Api, response: &mut reqwest::Response, tx: &Sen
                 if data.trim() == "[DONE]" {
                     break 'frames;
                 }
+                if api == Api::Responses {
+                    let event: Value = serde_json::from_str(&data)?;
+                    if event["type"] == "response.output_item.done" {
+                        ordered(order, &event["item"])?;
+                    }
+                    send(tx, event).await?;
+                    data.clear();
+                    line.clear();
+                    continue;
+                }
                 let first = result.text.is_empty();
                 let delta = result.record(api, serde_json::from_str(&data)?)?;
                 data.clear();
@@ -160,6 +176,9 @@ pub(super) async fn forward(api: Api, response: &mut reqwest::Response, tx: &Sen
             }
             line.clear();
         }
+    }
+    if api == Api::Responses {
+        return Ok(());
     }
     ensure!(result.done, "incomplete stream");
     let mut output = Vec::new();
@@ -193,6 +212,7 @@ pub(super) async fn forward(api: Api, response: &mut reqwest::Response, tx: &Sen
             send(tx, json!({"type":"response.output_item.added","output_index":index,"item":start})).await?;
             send(tx,json!({"type":"response.function_call_arguments.delta","item_id":item["id"],"output_index":index,"delta":item["arguments"]})).await?;
         }
+        ordered(order, item)?;
         send(tx, json!({"type":"response.output_item.done","output_index":index,"item":item})).await?;
     }
     send(tx, json!({"type":"response.completed","response":{"id":id,"status":"completed","output":output}})).await

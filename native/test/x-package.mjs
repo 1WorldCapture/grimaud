@@ -12,9 +12,9 @@ const data = await mkdtemp(join(tmpdir(), "grimaud-x-package-"));
 try {
   const app = { id: "social", name: "X", kind: "web", url: "https://x.com/", allowedHosts: [] };
   await writeFile(join(data, "apps.json"), JSON.stringify([app]));
-  const skills = join(data, "bots", app.id, "skills");
+  const skills = join(data, "bots", app.id, ".agents", "skills", "personal");
   await mkdir(skills, { recursive: true });
-  await writeFile(join(skills, "personal.md"), "本地自定义技能");
+  await writeFile(join(skills, "SKILL.md"), "---\nname: personal\ndescription: 自定义\n---\n本地自定义技能");
   execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "install-x", "--", app.id, "--data", data], {
     cwd: join(import.meta.dirname, ".."), stdio: "inherit",
   });
@@ -40,7 +40,7 @@ async function checkBrowser(bundle) {
     const url = "https://api.fxtwitter.com/2/status/20";
     const visit = () => tool("navigate", { url });
     const answer = async (choice) => {
-      await app.send("say 查看公开帖子 20");
+      await app.send("say $x-read 查看公开帖子 20");
       const state = await until(async () => {
         const current = await status();
         return (current.ask || !current.running) && current;
@@ -53,10 +53,11 @@ async function checkBrowser(bundle) {
     };
     model.play([
       (body) => {
-        const prompt = JSON.stringify(body.input[0]);
-        for (const marker of ["# X 助手", "# 搜索与调研", "# 读取公开内容", "# 起草与发布", "本地自定义技能"]) {
+        const prompt = JSON.stringify(body.input);
+        for (const marker of ["# X 助手", "x-search/SKILL.md", "# 读取公开内容", "x-publish/SKILL.md", "personal/SKILL.md"]) {
           assert.ok(prompt.includes(marker), marker);
         }
+        assert.doesNotMatch(prompt, /# 搜索与调研|# 起草与发布|本地自定义技能/);
         assert.ok(prompt.includes("https://api.fxtwitter.com/2/status/{id}"));
         return [visit()];
       },
@@ -64,7 +65,7 @@ async function checkBrowser(bundle) {
     ]);
     await answer("no");
     assert.equal((await status()).transcript.at(-1).text, "留在 X");
-    console.log("✓ Codex 收到包内指令、三项技能和个人技能，拒绝授权后没有读取接口");
+    console.log("✓ Codex 发现三项技能与个人技能，仅载入 x-read 正文，拒绝授权后没有读取接口");
 
     model.play([
       [visit()],

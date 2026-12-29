@@ -1,17 +1,15 @@
-//! App Server v2 over private stdio. One process serves one turn, so an unresponsive
-//! tool, a cancelled turn or a changed credential cannot affect another assistant.
-
+//! Persistent App Server threads. Only the binding and UI transcript live in the bot workspace.
+mod server;
+use server::Server;
+pub(crate) use server::configure;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::Sender;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -33,47 +31,50 @@ pub(super) struct Request {
     pub cancel: CancellationToken,
 }
 
-// Keep only completed actions. App Server rollouts also retain raw screenshots,
-// so each task uses an ephemeral thread and restores our bounded history instead.
 #[derive(Serialize, Deserialize)]
-struct Session {
+struct Binding {
+    thread_id: String,
     provider: String,
-    turns: VecDeque<Vec<Value>>,
 }
 
-impl Session {
-    fn load(path: &Path, provider: &str) -> Result<Self> {
-        Ok(read_json::<Option<Self>>(path)?
-            .filter(|s| s.provider == provider)
-            .unwrap_or_else(|| Self { provider: provider.to_owned(), turns: VecDeque::new() }))
+impl Binding {
+    fn load(root: &Path) -> Result<Option<Self>> {
+        let path = root.join("codex/thread.json");
+        ensure!(!root.is_symlink() && !root.join("codex").is_symlink() && !path.is_symlink(), "助手会话路径不能是符号链接");
+        read_json(&path)
     }
 
-    fn trim(&mut self, bytes: usize) {
-        // A long sequence of tool results should not evict the last exchange.
-        if let Some(last) = self.turns.back_mut() {
-            if serde_json::to_vec(last).is_ok_and(|turn| turn.len() > bytes) {
-                last.retain(|item| item["type"] == "message");
-            }
-        }
-        let mut remaining = bytes;
-        let mut keep = 0;
-        for turn in self.turns.iter().rev() {
-            let Ok(json) = serde_json::to_vec(turn) else { break };
-            let Some(left) = remaining.checked_sub(json.len()) else { break };
-            remaining = left;
-            keep += 1;
-        }
-        self.turns.drain(..self.turns.len() - keep);
+    async fn verify(&self, server: &Server, root: &Path) -> Result<()> {
+        let result = server.rpc("thread/read", json!({"threadId":self.thread_id})).await?;
+        ensure!(result["thread"]["id"] == self.thread_id && Path::new(field(&result["thread"], "cwd")?) == root, "会话不属于当前助手");
+        Ok(())
+    }
+
+    async fn remove(&self, server: &Server, root: &Path) -> Result<()> {
+        self.verify(server, root).await?;
+        server.rpc("thread/delete", json!({"threadId":self.thread_id})).await?;
+        std::fs::remove_file(root.join("codex/thread.json"))?;
+        Ok(())
     }
 }
 
-fn message(role: &str, text: &str) -> Value {
-    let kind = if role == "user" { "input_text" } else { "output_text" };
-    json!({"type":"message","role":role,"content":[{"type":kind,"text":text}]})
+pub(crate) fn forget(root: &Path) -> Result<()> {
+    if let Some(binding) = Binding::load(root)? {
+        let root = root.canonicalize()?;
+        super::models::RUNTIME.block_on(async {
+            timeout(Duration::from_secs(3), async {
+                let server = server::shared().await?;
+                binding.remove(&server, &root).await
+            })
+            .await
+            .context("清理会话超时，请重试")?
+        })?;
+    }
+    Ok(())
 }
 
 // App Server can issue dynamic tool RPCs concurrently and out of order.
-// The raw function calls arrive in model order. Join both streams by call ID.
+// The bridge observes model order before dispatch. Join both streams by call ID.
 #[derive(Default)]
 struct Calls {
     order: VecDeque<String>,
@@ -103,146 +104,38 @@ impl Calls {
     }
 }
 
-struct Server {
-    child: Child,
-    input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
-    next_id: u64,
-}
-
-fn executable() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().context("找不到程序目录")?;
-    if dir.ends_with("Contents/MacOS") {
-        return Ok(dir.join("codex"));
-    }
-    Ok(std::env::var_os("GRIMAUD_CODEX_BIN").map(PathBuf::from).unwrap_or_else(|| "codex".into()))
-}
-
-fn configuration(ready: &Ready) -> Result<String> {
-    let mut provider = json!({
-        "name": "Grimaud", "wire_api": "responses", "base_url": ready.base_url,
-        "stream_max_retries": 0, "request_max_retries": 2
-    });
-    if !ready.key.is_empty() {
-        provider["env_key"] = json!("GRIMAUD_MODEL_KEY");
-    }
-    let mut config = json!({
-        "model_provider": "grimaud", "model": ready.model.id,
-        "model_providers": {"grimaud": provider},
-        "web_search": "disabled", "sandbox_mode": "read-only", "approval_policy": "never",
-        "features": {
-            "shell_tool":false, "unified_exec":false, "view_image":false, "image_generation":false,
-            "apps":false, "plugins":false, "hooks":false, "memories":false, "goals":false,
-            "multi_agent":false, "multi_agent_v2":false, "computer_use":false,
-            "browser_use":false, "in_app_browser":false, "code_mode_host":false
-        }
-    });
-    if let Some(size) = ready.model.context_window {
-        config["model_context_window"] = json!(size);
-    }
-    Ok(toml::to_string(&config)?)
-}
-
-impl Server {
-    fn spawn(home: &Path, ready: &Ready) -> Result<Self> {
-        std::fs::create_dir_all(home)?;
-        let home = home.canonicalize()?;
-        let work = home.join("work");
-        std::fs::create_dir_all(&work)?;
-        std::fs::write(home.join("config.toml"), configuration(ready)?)?;
-        let exe = executable()?;
-        let mut cmd = Command::new(&exe);
-        cmd.args(["app-server", "--stdio", "--strict-config"])
-            .current_dir(&work)
-            .env_clear()
-            .env("HOME", &home)
-            .env("CODEX_HOME", &home)
-            .env("TMPDIR", &home)
-            .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if !ready.key.is_empty() {
-            cmd.env("GRIMAUD_MODEL_KEY", &ready.key);
-        }
-        let mut child = cmd.spawn().with_context(|| format!("无法启动 Codex（{}）", exe.display()))?;
-        Ok(Self {
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()).lines(),
-            child,
-            next_id: 0,
-        })
-    }
-
-    async fn send(&mut self, message: Value) -> Result<()> {
-        let mut line = serde_json::to_vec(&message)?;
-        line.push(b'\n');
-        timeout(Duration::from_secs(10), self.input.write_all(&line))
-            .await
-            .context("发送 Codex 请求超时")?
-            .context("无法发送 Codex 请求")
-    }
-
-    async fn receive(&mut self) -> Result<Value> {
-        let line = self.output.next_line().await?.context("Codex 进程意外退出，请检查版本和模型设置")?;
-        Ok(serde_json::from_str(&line)?)
-    }
-
-    async fn reject(&mut self, id: &Value) -> Result<()> {
-        self.send(json!({"id":id,"error":{"code":-32601,"message":"Grimaud 未授权此操作"}})).await
-    }
-
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.next_id += 1;
-        self.send(json!({"id":self.next_id,"method":method,"params":params})).await?;
-        loop {
-            let msg = self.receive().await?;
-            if msg.get("method").is_some() {
-                if let Some(id) = msg.get("id") {
-                    self.reject(id).await?;
-                }
-            } else if msg["id"] == self.next_id {
-                if let Some(error) = msg["error"]["message"].as_str() {
-                    bail!("Codex {method} 失败：{error}");
-                }
-                return msg.get("result").cloned().context("Codex 没有返回结果");
-            }
-        }
-    }
-
-    async fn initialize(&mut self) -> Result<()> {
-        let info = self
-            .rpc(
-                "initialize",
-                json!({
-                    "clientInfo":{"name":"grimaud","version":env!("CARGO_PKG_VERSION")},
-                    "capabilities":{"experimentalApi":true}
-                }),
-            )
-            .await?;
-        let version = info["userAgent"].as_str().unwrap_or_default().split_whitespace().next().unwrap_or_default();
-        ensure!(version.ends_with("/0.177.4"), "需要 Codex 0.177.4，当前为 {version}");
-        self.send(json!({"method":"initialized"})).await
-    }
-
-    async fn close(mut self) {
-        drop(self.input);
-        if timeout(Duration::from_millis(500), self.child.wait()).await.is_err() {
-            let _ = self.child.kill().await;
-        }
-    }
-}
-
 fn field<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
     object[key].as_str().filter(|s| !s.is_empty()).with_context(|| format!("Codex 缺少 {key}"))
 }
 
 impl Request {
-    async fn thread(&self, server: &mut Server, session: &Session) -> Result<String> {
-        server.initialize().await?;
-        let tools = Value::Array(
+    async fn thread(&self, server: &Server, root: &Path, probe: bool) -> Result<String> {
+        let mut params = json!({
+            "baseInstructions":self.prompt,"model":self.ready.model.id,"cwd":root,
+            "modelProvider":"grimaud","sandbox":"read-only","approvalPolicy":"never"
+        });
+        if let Some(size) = self.ready.model.context_window {
+            params["config"] = json!({"model_context_window":size});
+        }
+        if !probe && let Some(binding) = Binding::load(root)? {
+            if binding.provider == self.ready.scope {
+                if server.active(&binding.thread_id, root) {
+                    return Ok(binding.thread_id);
+                }
+                binding.verify(server, root).await?;
+                params["threadId"] = json!(binding.thread_id);
+                params["excludeTurns"] = json!(true);
+                let result = server.rpc("thread/resume", params).await?;
+                ensure!(
+                    result["thread"]["id"] == binding.thread_id && Path::new(field(&result["thread"], "cwd")?) == root,
+                    "恢复了错误的会话"
+                );
+                server.remember(&binding.thread_id, root);
+                return Ok(binding.thread_id);
+            }
+            binding.remove(server, root).await?;
+        }
+        params["dynamicTools"] = Value::Array(
             self.tools
                 .iter()
                 .map(|def| {
@@ -252,39 +145,25 @@ impl Request {
                 })
                 .collect(),
         );
-        let params = json!({
-            "baseInstructions":self.prompt,"model":self.ready.model.id,
-            "modelProvider":"grimaud","sandbox":"read-only","approvalPolicy":"never",
-            "experimentalRawEvents":true,"dynamicTools":tools,"environments":[],"ephemeral":true
-        });
+        params["ephemeral"] = json!(probe);
         let started = server.rpc("thread/start", params).await?;
         let thread = field(&started["thread"], "id")?.to_owned();
-        if !session.turns.is_empty() {
-            let history: Vec<_> = session.turns.iter().flatten().collect();
-            server.rpc("thread/inject_items", json!({"threadId":thread,"items":history})).await?;
+        if !probe {
+            let binding = Binding { thread_id: thread.clone(), provider: self.ready.scope.clone() };
+            if let Err(error) = write_json(&root.join("codex/thread.json"), &binding) {
+                let _ = server.rpc("thread/delete", json!({"threadId":thread})).await;
+                return Err(error);
+            }
+            server.remember(&thread, root);
         }
         Ok(thread)
     }
 
-    pub async fn run(self, home: &Path) -> Result<()> {
+    pub async fn run(self, root: &Path, probe: bool) -> Result<()> {
         if self.cancel.is_cancelled() {
             return Ok(());
         }
-        let path = home.join("session.json");
-        let mut session = Session::load(&path, &self.ready.scope)?;
-        let budget = self.ready.model.context_window.unwrap_or(128_000).clamp(1024, 256_000) as usize;
-        session.trim(budget);
-        let tmp = tempfile::tempdir()?;
-        let bridge = super::bridge::Bridge::start(&self.ready).await?;
-        let mut server = Server::spawn(tmp.path(), bridge.as_ref().map_or(&self.ready, |b| &b.local))?;
-        let mut current = Vec::new();
-        let result = self.drive(&mut server, &session, &mut current).await;
-        server.close().await;
-        if !self.tools.is_empty() && !current.is_empty() {
-            session.turns.push_back(current);
-            session.trim(budget);
-            write_json(&path, &session)?;
-        }
+        let result = self.drive(&root.canonicalize()?, probe).await;
         result.map_err(|e| {
             let message = format!("{e:#}");
             let safe = if self.ready.key.is_empty() { message } else { message.replace(&self.ready.key, "[已隐藏]") };
@@ -292,76 +171,82 @@ impl Request {
         })
     }
 
-    async fn drive(&self, server: &mut Server, session: &Session, current: &mut Vec<Value>) -> Result<()> {
-        let start = async {
-            let thread = self.thread(server, session).await?;
-            let started = server
-                .rpc(
-                    "turn/start",
-                    json!({
-                        "threadId":thread,"effort":self.ready.effort,"input":[{"type":"text","text":self.text}],"environments":[]
-                    }),
-                )
-                .await?;
-            Ok::<_, anyhow::Error>((thread, field(&started["turn"], "id")?.to_owned()))
-        };
-        let (thread, turn) = tokio::select! {
-            _ = self.cancel.cancelled() => return Ok(()),
-            result = timeout(Duration::from_secs(40), start) => result.context("Codex 启动超时")??,
-        };
+    fn allowed(&self, def: &ToolDef) -> bool {
+        !def.needs_vision || self.ready.model.vision.unwrap_or(false)
+    }
+
+    async fn drive(&self, root: &Path, probe: bool) -> Result<()> {
+        let server = server::shared().await?;
+        // A new thread can otherwise inherit an empty cached catalog for the same cwd.
+        if !probe {
+            server.rpc("skills/list", json!({"cwds":[root],"forceReload":true})).await?;
+        }
+        let thread = self.thread(&server, root, probe).await?;
+        let mut sub = server.subscribe(&thread)?;
+        let names = self.tools.iter().filter(|d| self.allowed(d)).map(|d| d.name).collect();
+        if self.cancel.is_cancelled() {
+            return Ok(());
+        }
+        let mut route = server.bridge.register(&thread, &self.ready, names)?;
+        let started = server
+            .rpc(
+                "turn/start",
+                json!({
+                    "threadId":thread,"model":self.ready.model.id,"effort":self.ready.effort,
+                    "input":[{"type":"text","text":self.text}]
+                }),
+            )
+            .await?;
+        let turn = field(&started["turn"], "id")?;
+        route.bind(turn);
+        let result = self.events(&server, &mut sub, &mut route, turn).await;
+        drop(route);
+        if result.is_err() || self.cancel.is_cancelled() {
+            let _ = timeout(Duration::from_millis(700), server.rpc("turn/interrupt", json!({"threadId":thread,"turnId":turn}))).await;
+        }
+        if probe {
+            let _ = server.rpc("thread/unsubscribe", json!({"threadId":thread})).await;
+        }
+        result
+    }
+
+    async fn events(&self, server: &Server, sub: &mut server::Subscription, route: &mut super::bridge::Turn, turn: &str) -> Result<()> {
         let mut calls = Calls::default();
-        current.push(message("user", &self.text));
         let mut has_answer = false;
-        let mut active = false;
-        let mut responses = 0;
         loop {
             if let Some(msg) = calls.next() {
                 let params = &msg["params"];
                 let key = format!("{turn}:{}", field(params, "callId")?);
                 let result = tokio::select! {
                     biased;
-                    _ = self.cancel.cancelled() => continue,
-                    result = self.call(params,key,current) => result?,
+                    _=self.cancel.cancelled()=>return Ok(()),
+                    result=self.call(params,key,route)=>result?,
                 };
-                server.send(json!({"id":msg["id"],"result":result})).await?;
+                server.send(json!({"id":msg["id"],"result":result}))?;
                 has_answer = false;
                 continue;
             }
             let msg = tokio::select! {
                 biased;
-                _ = self.cancel.cancelled() => {
-                    if active {
-                        let _ = timeout(Duration::from_millis(450), server.rpc("turn/interrupt",json!({"threadId":thread,"turnId":turn}))).await;
-                    }
-                    return Ok(());
+                _=self.cancel.cancelled()=>return Ok(()),
+                Some((id, name)) = route.orders.recv() => {
+                    ensure!(self.tools.iter().any(|d| d.name == name && self.allowed(d)), "当前助手未开放工具 {name}");
+                    calls.record(&id)?;
+                    continue;
                 }
-                msg = timeout(Duration::from_secs(360),server.receive()) => msg.context("等待 Codex 回复超时")??,
+                msg = timeout(Duration::from_secs(360), sub.events.recv()) => msg.context("等待 Codex 回复超时")?.context("Codex 连接中断")?,
             };
             let method = msg["method"].as_str().unwrap_or_default();
             let p = &msg["params"];
             if let Some(id) = msg.get("id") {
-                if method != "item/tool/call" || p["threadId"] != thread || p["turnId"] != turn || !p["namespace"].is_null() {
-                    server.reject(id).await?;
+                if method != "item/tool/call" || p["turnId"] != turn || !p["namespace"].is_null() {
+                    server.send(json!({"id":id,"error":{"code":-32601,"message":"Grimaud 未授权此操作"}}))?;
                     continue;
                 }
                 calls.enqueue(msg)?;
                 continue;
             }
-            if p["threadId"] != thread {
-                continue;
-            }
             match method {
-                "rawResponse/completed" if p["turnId"] == turn => {
-                    responses += 1;
-                    ensure!(responses <= MAX_STEPS, "已连续请求模型 {MAX_STEPS} 次，先停下来");
-                }
-                "rawResponseItem/completed" if p["turnId"] == turn && p["item"]["type"] == "function_call" => {
-                    let item = &p["item"];
-                    let name = field(item, "name")?;
-                    ensure!(self.tools.iter().any(|tool| tool.name == name), "当前助手未开放工具 {name}");
-                    calls.record(field(item, "call_id")?)?;
-                }
-                "turn/started" if p["turn"]["id"] == turn => active = true,
                 "item/agentMessage/delta" if p["turnId"] == turn => {
                     if let Some(text) = p["delta"].as_str() {
                         self.events.send(Update::Delta(text.into())).ok();
@@ -370,9 +255,7 @@ impl Request {
                 "item/completed" if p["turnId"] == turn && p["item"]["type"] == "agentMessage" => {
                     let text = p["item"]["text"].as_str().unwrap_or_default();
                     has_answer = !text.trim().is_empty();
-                    if has_answer {
-                        current.push(message("assistant", text));
-                    }
+
                     self.events.send(Update::Text(text.into())).ok();
                 }
                 "turn/completed" if p["turn"]["id"] == turn => {
@@ -387,9 +270,9 @@ impl Request {
         }
     }
 
-    async fn call(&self, params: &Value, key: String, current: &mut Vec<Value>) -> Result<Value> {
+    async fn call(&self, params: &Value, key: String, route: &super::bridge::Turn) -> Result<Value> {
         let name = field(params, "tool")?;
-        let def = self.tools.iter().find(|t| t.name == name).context("Codex 请求了当前应用未开放的工具")?;
+        let def = self.tools.iter().find(|t| t.name == name && self.allowed(t)).context("Codex 请求了当前应用未开放的工具")?;
         let args = params["arguments"].clone();
         ensure!(args.is_object(), "工具参数格式错误");
         self.events.send(Update::Start(key.clone(), def.name, args.clone())).ok();
@@ -407,15 +290,10 @@ impl Request {
         }
         if let Some(image) = output.image {
             ensure!(self.ready.model.vision.unwrap_or(false), "当前模型不支持图片");
-            content.push(json!({"type":"inputImage","imageUrl":format!("data:{};base64,{}", image.mime_type,image.data)}));
+            content.push(json!({"type":"inputText","text":route.image(format!("data:{};base64,{}",image.mime_type,image.data))}));
             preview.push(Content::Image);
         }
         let summary = tool_preview::render(&preview, !success);
-        let call_id = format!("call_{}", uuid::Uuid::new_v4().simple());
-        let args = tool_preview::redact(&params["arguments"].to_string());
-        let args = if serde_json::from_str::<Value>(&args).is_ok() { args } else { "{}".to_string() };
-        current.push(json!({"type":"function_call","call_id":call_id,"name":name,"arguments":args}));
-        current.push(json!({"type":"function_call_output","call_id":call_id,"output":summary}));
         self.events.send(Update::Result(key, summary)).ok();
         Ok(json!({"success":success,"contentItems":content}))
     }
@@ -435,7 +313,7 @@ pub(super) async fn probe(ready: Ready) -> Result<()> {
         cancel: CancellationToken::new(),
     };
     let test = async {
-        let run = request.run(dir.path());
+        let run = request.run(dir.path(), true);
         tokio::pin!(run);
         tokio::select! {
             biased;
@@ -485,34 +363,5 @@ mod tests {
         }
         assert!(calls.record("extra").is_err());
         assert_eq!(calls.order.len(), MAX_STEPS);
-    }
-
-    #[test]
-    fn large_tool_outputs_do_not_erase_the_conversation() {
-        let mut session = Session { provider: "p".into(), turns: VecDeque::new() };
-        let question = message("user", "读页面");
-        let answer = message("assistant", "页面标题");
-        session.turns.push_back(vec![
-            question.clone(),
-            json!({"type":"function_call"}),
-            json!({"type":"function_call_output","output":"a".repeat(2000)}),
-            answer.clone(),
-        ]);
-        session.trim(1024);
-        assert_eq!(session.turns[0], [question, answer]);
-    }
-
-    #[test]
-    fn history_is_bounded_by_turn_and_scoped_to_a_provider() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("session.json");
-        let mut session = Session::load(&path, "https://one.test/v1").unwrap();
-        session.turns.push_back(vec![message("user", "a"), message("assistant", "b")]);
-        let latest = vec![message("user", "最新问题")];
-        session.turns.push_back(latest.clone());
-        session.trim(serde_json::to_vec(&latest).unwrap().len());
-        write_json(&path, &session).unwrap();
-        assert_eq!(Session::load(&path, "https://one.test/v1").unwrap().turns, [latest]);
-        assert!(Session::load(&path, "https://two.test/v1").unwrap().turns.is_empty());
     }
 }

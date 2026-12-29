@@ -2,7 +2,7 @@
 // 用法：node test/agent.mjs <Grimaud.app>。给的不是 .app 时只测不需要网页的部分。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { lastText, say, startFakeModel, tool } from "./responses.mjs";
@@ -234,13 +234,20 @@ try {
     const saved = JSON.parse(await readFile(path, "utf8"));
     assert.deepEqual(saved, before.transcript);
     const codex = join(data, "bots", before.apps[0].id, "codex");
-    const history = await readFile(join(codex, "session.json"), "utf8");
+    const binding = JSON.parse(await readFile(join(codex, "thread.json"), "utf8"));
+    const sessions = join(data, "codex", "sessions");
+    const files = await readdir(sessions, { recursive: true });
+    const log = files.find(name => name.endsWith(binding.thread_id + ".jsonl"));
+    assert.ok(log, "会话由 Codex 持久化");
+    const history = await readFile(join(sessions, log), "utf8");
     assert.doesNotMatch(history, /test-key|data:image|太晚了/);
     assert.match(history, /记住怎么提交/);
+    if (withPages) assert.match(history, /本轮截图/);
+    assert.ok(!existsSync(join(codex, "session.json")));
     // Exercise legacy preview recovery without sending the old model log to Codex.
     const legacy = [{ role: "user", content: [{ type: "text", text: "记住怎么提交" }] }];
     const actions = saved.filter(({ kind }) => kind === "action").slice(0, 3);
-    const turn = JSON.parse(history).turns[0];
+    const turn = model.requests[2].input;
     for (const [i, call] of turn.filter((item) => item.type === "function_call").entries()) {
       const { name, call_id: id } = call;
       const args = JSON.parse(call.arguments);
@@ -264,11 +271,13 @@ try {
         assert.ok(!body.tools.some(({ name }) => ["screenshot", "click_at", "scroll_at"].includes(name)));
         assert.ok(JSON.stringify(body.input).includes("记住怎么提交"), "带上了之前的对话");
         assert.doesNotMatch(JSON.stringify(body.input), /仅存在于旧模型日志|data:image/);
-        return [tool("memory_read", { path: "skills/submit.md" })];
+        return [tool("memory_read", { path: "skills/submit.md" }), tool("memory_list")];
       },
       (body) => { assert.match(lastText(body), /先填内容再回车/); return [say("我还记得")]; },
     ]);
     assert.equal(last(await talk("你还记得吗")).text, "我还记得");
+    assert.deepEqual(JSON.parse(await readFile(join(codex, "thread.json"), "utf8")), binding);
+    assert.deepEqual((await status()).transcript.slice(-3, -1).map(item => item.text), ["读取记忆：skills/submit.md", "查看记忆"]);
   });
   await step("模型请求越权工具时整轮停止，下一轮仍可对话", async () => {
     const count = (await status()).apps.length;
@@ -281,41 +290,56 @@ try {
     assert.equal(last(await talk("继续吗")).text, "可以继续");
   });
   await step("清空对话，但记忆还在", async () => {
+    const binding = JSON.parse(await readFile(join(data, "bots", (await status()).apps[0].id, "codex/thread.json")));
     await app.send("reset");
+    assert.ok(!(await readdir(join(data, "codex"), { recursive: true })).some(file => file.endsWith(binding.thread_id + ".jsonl")));
     const s = await status();
     assert.deepEqual(s.transcript, []);
     assert.equal(s.chatRows, 0);
     const dir = join(data, "bots", s.apps[0].id);
     assert.ok(!existsSync(join(dir, "codex")) && !existsSync(join(dir, "session.json")) && existsSync(join(dir, "skills/submit.md")));
   });
-  await step("每轮加载当前 Bot 的指令和技能，保留会话，清空对话不删除能力", async () => {
+  await step("原生技能按需加载，清空后保留指令和技能，删除应用同时删除会话", async () => {
     const dir = join(data, "bots", (await status()).apps[0].id);
-    const skill = join(dir, "skills", "orders");
-    await mkdir(skill);
-    await writeFile(join(data, "bots", "main", "AGENT.md"), "主助手专属指令");
-    await writeFile(join(dir, "AGENT.md"), "专属指令第一版");
-    await writeFile(join(skill, "SKILL.md"), "核对订单编号");
+    const skill = join(dir, ".agents", "skills", "orders");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(data, "bots", "main", "AGENTS.md"), "主助手专属指令");
+    await writeFile(join(dir, "AGENTS.md"), "专属指令第一版");
+    await writeFile(join(skill, "SKILL.md"), "---\nname: orders\ndescription: 处理订单\n---\n核对订单编号");
     model.play([(body) => {
-      assert.match(JSON.stringify(body.input[0]), /专属指令第一版.*核对订单编号/);
-      assert.match(JSON.stringify(body.input[0]), /先填内容再回车/);
-      assert.doesNotMatch(JSON.stringify(body.input), /主助手专属指令|# 添加应用/);
+      const input = JSON.stringify(body.input);
+      assert.match(input, /专属指令第一版/);
+      assert.match(input, /orders\/SKILL.md/);
+      assert.match(input, /处理订单/);
+      assert.doesNotMatch(input, /主助手专属指令|# 添加应用|核对订单编号|先填内容再回车/);
       return [say("该应用的上一轮回复")];
     }]);
-    assert.equal(last(await talk("首次检查")).text, "该应用的上一轮回复");
-    await writeFile(join(dir, "AGENT.md"), "专属指令第二版");
-    await rm(join(skill, "SKILL.md"));
+    const checked = await talk("首次检查");
+    model.check();
+    assert.equal(last(checked).text, "该应用的上一轮回复");
     model.play([(body) => {
-      assert.match(JSON.stringify(body.input[0]), /专属指令第二版/);
-      assert.match(JSON.stringify(body.input), /该应用的上一轮回复/);
-      assert.doesNotMatch(JSON.stringify(body.input), /专属指令第一版|核对订单编号/);
-      return [say("已更新")];
+      const input = JSON.stringify(body.input);
+      assert.match(input, /核对订单编号/);
+      assert.match(input, /该应用的上一轮回复/);
+      return [say("已加载")];
     }]);
-    assert.equal(last(await talk("再次检查")).text, "已更新");
+    assert.equal(last(await talk("$orders 检查订单")).text, "已加载");
+    const previous = JSON.parse(await readFile(join(dir, "codex/thread.json")));
     await app.send("reset");
-    assert.equal(await readFile(join(dir, "AGENT.md"), "utf8"), "专属指令第二版");
+    model.play([(body) => {
+      const input = JSON.stringify(body.input);
+      assert.match(input, /专属指令第一版/);
+      assert.match(input, /orders\/SKILL.md/);
+      assert.doesNotMatch(input, /该应用的上一轮回复|核对订单编号/);
+      return [say("已清空")];
+    }]);
+    assert.equal(last(await talk("重置后检查")).text, "已清空");
+    const binding = JSON.parse(await readFile(join(dir, "codex/thread.json")));
+    assert.notEqual(binding.thread_id, previous.thread_id);
     await app.send("remove");
     assert.ok(!existsSync(dir));
-    assert.ok(existsSync(join(data, "bots", "main", "AGENT.md")));
+    assert.ok(!(await readdir(join(data, "codex"), { recursive: true })).some(file => file.endsWith(binding.thread_id + ".jsonl")));
+    assert.ok(existsSync(join(data, "bots", "main", "AGENTS.md")));
   });
 } finally {
   await app.quit().catch((error) => console.log(error.message));

@@ -9,7 +9,7 @@ use super::tools::{ToolDef, text_arg};
 const MAX_FILE: usize = 100_000;
 
 pub fn definitions() -> Vec<ToolDef> {
-    let path = json!({ "type": "string", "description": "相对路径，例如 notes.md 或 skills/发邮件.md" });
+    let path = json!({ "type": "string", "description": "相对路径，例如 notes.md 或 .agents/skills/mail/SKILL.md" });
     vec![
         ToolDef::new("memory_list", "列出你记下的笔记和技能文件。", json!({}), &[]),
         ToolDef::new("memory_read", "读取一个记忆文件。", json!({ "path": path }), &["path"]),
@@ -65,9 +65,9 @@ fn locate(root: &Path, path: &str) -> Result<PathBuf, String> {
     let relative = Path::new(path);
     let plain = relative.components().all(|part| matches!(part, Component::Normal(_)));
     if !plain || relative.extension().is_none_or(|extension| extension != "md") {
-        return Err("只能用记忆目录里的 .md 文件，例如 notes.md 或 skills/发邮件.md".into());
+        return Err("只能用记忆目录里的 .md 文件，例如 notes.md 或 .agents/skills/mail/SKILL.md".into());
     }
-    let mut file = if relative.starts_with("skills") { root.to_owned() } else { root.join("memory") };
+    let mut file = if relative.starts_with("skills") || relative.starts_with(".agents/skills") { root.to_owned() } else { root.join("memory") };
     if file.is_symlink() {
         return Err("不能访问符号链接".into());
     }

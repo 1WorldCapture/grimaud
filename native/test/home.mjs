@@ -33,13 +33,13 @@ try {
   await until(async () => !(await status()).settings, "保存设置");
   console.log("✓ 一打开是主对话，没设置模型时说清楚");
 
-  await writeFile(join(data, "bots", "main", "AGENT.md"), "只在主对话加载");
+  await writeFile(join(data, "bots", "main", "AGENTS.md"), "只在主对话加载");
   model.play([
     (body) => {
-      assert.match(JSON.stringify(body.input[0]), /只在主对话加载/);
+      assert.match(JSON.stringify(body.input), /只在主对话加载/);
       const names = body.tools.map((item) => item.name).filter((name) => !name.startsWith("memory_") && name !== "message_user");
       assert.deepEqual(names, ["list_apps", "add_web_app", "find_mac_apps", "add_mac_app"], "只有添加应用用的工具");
-      assert.match(JSON.stringify(body.input[0]), /# 添加应用/, "带上了添加应用的技能");
+      assert.match(JSON.stringify(body.input), /add-app\/SKILL.md/, "带上了添加应用的技能");
       return [tool("list_apps"), tool("add_web_app", { url: "http://127.0.0.1:9/a", name: "GitHub" }), tool("add_web_app", { url: "javascript:alert(1)", name: "坏" })];
     },
     (body) => { assert.match(lastText(body), /还没有应用[^]*已添加「GitHub」[^]*网址不对/); return [say("加好了。")]; },
