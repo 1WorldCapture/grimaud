@@ -2,7 +2,7 @@
 // 用法：node test/agent.mjs <Grimaud.app>。给的不是 .app 时只测不需要网页的部分。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { lastText, say, startFakeModel, tool } from "./responses.mjs";
@@ -230,10 +230,10 @@ try {
   await step("重开后接着聊；看不了图的模型没有截图工具", async () => {
     const before = await status();
     await app.quit();
-    const path = join(data, "apps", before.apps[0].id, "transcript.json");
+    const path = join(data, "bots", before.apps[0].id, "transcript.json");
     const saved = JSON.parse(await readFile(path, "utf8"));
     assert.deepEqual(saved, before.transcript);
-    const codex = join(data, "apps", before.apps[0].id, "codex");
+    const codex = join(data, "bots", before.apps[0].id, "codex");
     const history = await readFile(join(codex, "session.json"), "utf8");
     assert.doesNotMatch(history, /test-key|data:image|太晚了/);
     assert.match(history, /记住怎么提交/);
@@ -250,7 +250,7 @@ try {
       delete actions[i].result;
     }
     legacy.push({ role: "user", content: [{ type: "text", text: "仅存在于旧模型日志" }] });
-    await writeFile(join(data, "apps", before.apps[0].id, "session.json"), JSON.stringify(legacy));
+    await writeFile(join(data, "bots", before.apps[0].id, "session.json"), JSON.stringify(legacy));
     await writeFile(path, JSON.stringify(saved));
     app = await openApp(bundle, { data, background: true });
     await app.send("select 0");
@@ -285,8 +285,37 @@ try {
     const s = await status();
     assert.deepEqual(s.transcript, []);
     assert.equal(s.chatRows, 0);
-    const dir = join(data, "apps", s.apps[0].id);
-    assert.ok(!existsSync(join(dir, "codex")) && !existsSync(join(dir, "session.json")) && existsSync(join(dir, "memory/skills/submit.md")));
+    const dir = join(data, "bots", s.apps[0].id);
+    assert.ok(!existsSync(join(dir, "codex")) && !existsSync(join(dir, "session.json")) && existsSync(join(dir, "skills/submit.md")));
+  });
+  await step("每轮加载当前 Bot 的指令和技能，保留会话，清空对话不删除能力", async () => {
+    const dir = join(data, "bots", (await status()).apps[0].id);
+    const skill = join(dir, "skills", "orders");
+    await mkdir(skill);
+    await writeFile(join(data, "bots", "main", "AGENT.md"), "主助手专属指令");
+    await writeFile(join(dir, "AGENT.md"), "专属指令第一版");
+    await writeFile(join(skill, "SKILL.md"), "核对订单编号");
+    model.play([(body) => {
+      assert.match(JSON.stringify(body.input[0]), /专属指令第一版.*核对订单编号/);
+      assert.match(JSON.stringify(body.input[0]), /先填内容再回车/);
+      assert.doesNotMatch(JSON.stringify(body.input), /主助手专属指令|# 添加应用/);
+      return [say("该应用的上一轮回复")];
+    }]);
+    assert.equal(last(await talk("首次检查")).text, "该应用的上一轮回复");
+    await writeFile(join(dir, "AGENT.md"), "专属指令第二版");
+    await rm(join(skill, "SKILL.md"));
+    model.play([(body) => {
+      assert.match(JSON.stringify(body.input[0]), /专属指令第二版/);
+      assert.match(JSON.stringify(body.input), /该应用的上一轮回复/);
+      assert.doesNotMatch(JSON.stringify(body.input), /专属指令第一版|核对订单编号/);
+      return [say("已更新")];
+    }]);
+    assert.equal(last(await talk("再次检查")).text, "已更新");
+    await app.send("reset");
+    assert.equal(await readFile(join(dir, "AGENT.md"), "utf8"), "专属指令第二版");
+    await app.send("remove");
+    assert.ok(!existsSync(dir));
+    assert.ok(existsSync(join(data, "bots", "main", "AGENT.md")));
   });
 } finally {
   await app.quit().catch((error) => console.log(error.message));

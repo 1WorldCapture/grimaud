@@ -9,7 +9,7 @@ use sewana_store::{ChatMessage, Role, RunStatus, Thread, ToolCallStatus};
 use sewana_ui::ThreadModel;
 use uuid::Uuid;
 
-use super::{Item, codex::Update, prompt, tool_preview};
+use super::{Item, prompt, runtime::Update, tool_preview};
 
 fn id() -> String {
     Uuid::new_v4().to_string()

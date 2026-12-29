@@ -91,7 +91,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let this = cx.weak_entity();
-        let agent = cx.new(|cx| Agent::home(store.home_dir(), models.clone(), this.clone(), transcript, cx));
+        let agent = cx.new(|cx| Agent::home(&store, models.clone(), this.clone(), transcript, cx));
         let on_agent = cx.observe(&agent, |_, _, cx| cx.notify());
         let home = cx.new(|cx| Chat::home(this, agent, window, cx));
         let fits = Rc::new(RefCell::new(Fits::open(store.root())));
@@ -272,7 +272,7 @@ impl Shell {
                 Panel::Web(panel) => Stage::Web { view: panel.read(cx).view().clone(), rules: panel.read(cx).rules().clone() },
                 Panel::Desktop(panel) => Stage::Desktop(panel.read(cx).session().clone()),
             };
-            let agent = match Agent::open(app.clone(), self.store.app_dir(id), self.models.clone(), stage, cx) {
+            let agent = match Agent::open(app.clone(), &self.store, self.models.clone(), stage, cx) {
                 Ok(agent) => cx.new(|_| agent),
                 Err(error) => {
                     self.panels.remove(id);
@@ -362,8 +362,8 @@ impl Shell {
             return self.report("没能删除", anyhow::anyhow!("请先停止当前任务"), window, cx);
         }
         let detail = match &app.surface {
-            Surface::Web { .. } => "它的对话、记忆和技能会一起删除，登录状态会保留。",
-            Surface::Desktop(_) => "它的对话、记忆和技能会一起删除。Mac 上的软件还在，不会卸载。",
+            Surface::Web { .. } => "它的对话、记忆、助手指令和技能会一起删除，登录状态会保留。",
+            Surface::Desktop(_) => "它的对话、记忆、助手指令和技能会一起删除。Mac 上的软件还在，不会卸载。",
         };
         let answer = window.prompt(
             PromptLevel::Warning,

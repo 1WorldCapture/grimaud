@@ -66,6 +66,7 @@ impl Layout {
 
 pub struct Store {
     root: PathBuf,
+    bots: PathBuf,
     apps: Vec<App>,
     dock: Dock,
     pub layout: Layout,
@@ -73,14 +74,54 @@ pub struct Store {
 
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_with_bots(root, root.join("bots"))
+    }
+
+    pub fn open_with_bots(root: &Path, bots: PathBuf) -> Result<Self> {
         let apps: Vec<App> = read_json(&root.join("apps.json"))?;
+        // IDs address private workspaces, including on case-insensitive volumes.
+        let mut ids = std::collections::HashSet::from(["main".to_owned(), "home".to_owned()]);
+        for app in &apps {
+            let id = &app.id;
+            if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                || !ids.insert(id.to_ascii_lowercase())
+            {
+                bail!("应用标识无效或重复：{id}");
+            }
+        }
         // 布局坏了用默认的就行，不值得拦住启动
         let layout: Layout = read_json(&root.join("layout.json")).unwrap_or_default();
         // 早先的版本会把默认的 360 也存下来，那不是用户选的
         let chat_width = layout.chat_width.filter(|width| *width != 360.).map(Layout::clamp);
         let mut dock: Dock = read_json(&root.join("dock.json")).unwrap_or_default();
         dock.sync(apps.iter().map(|app| app.id.as_str()));
-        Ok(Self { root: root.into(), apps, dock, layout: Layout { chat_width, ..layout } })
+        let store = Self { root: root.into(), bots, apps, dock, layout: Layout { chat_width, ..layout } };
+        // A broken local workspace must not prevent opening the other apps.
+        for id in std::iter::once("main").chain(store.apps.iter().map(|app| app.id.as_str())) {
+            if let Err(error) = store.prepare_bot(id) {
+                tracing::warn!("无法准备助手目录：{error:#}");
+            }
+        }
+        Ok(store)
+    }
+
+    pub fn bot_dir(&self, id: &str) -> PathBuf {
+        self.bots.join(id)
+    }
+
+    fn prepare_bot(&self, id: &str) -> Result<()> {
+        let dir = self.bot_dir(id);
+        if dir.is_symlink() || dir.join("skills").is_symlink() {
+            bail!("助手目录不能是符号链接：{}", dir.display());
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir.join("skills")).with_context(|| format!("创建助手目录 {}", dir.display()))
     }
 
     pub fn root(&self) -> &Path {
@@ -161,14 +202,14 @@ impl Store {
         self.apps.iter().find(|app| app.id == id)
     }
 
-    /// 每个应用自己的目录：对话、记忆和技能都在里面
+    /// Application assets and web previews stay with the browser profile.
     pub fn app_dir(&self, id: &str) -> PathBuf {
         self.root.join("apps").join(id)
     }
 
-    /// 主对话的目录。放在 apps 外面，不会和应用的混在一起
+    /// Main uses the same workspace layout as every application bot.
     pub fn home_dir(&self) -> PathBuf {
-        self.root.join("home")
+        self.bot_dir("main")
     }
 
     /// 这个网址能不能添加，能就返回整理好的网址
@@ -203,6 +244,7 @@ impl Store {
 
     fn add(&mut self, name: &str, surface: Surface) -> Result<App> {
         let app = App { id: uuid::Uuid::new_v4().to_string(), name: name.into(), surface };
+        self.prepare_bot(&app.id)?;
         self.apps.push(app.clone());
         self.sync_dock();
         self.save_apps()?;
@@ -219,9 +261,10 @@ impl Store {
         let app = self.apps.remove(index);
         self.sync_dock();
         self.save_apps()?;
-        let dir = self.app_dir(&app.id);
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).with_context(|| format!("删除 {}", dir.display()))?;
+        for dir in [self.app_dir(&app.id), self.bot_dir(&app.id)] {
+            if dir.try_exists()? {
+                std::fs::remove_dir_all(&dir).with_context(|| format!("删除 {}", dir.display()))?;
+            }
         }
         Ok(())
     }
@@ -280,9 +323,10 @@ mod tests {
         let mail = store.add_web("mail.test", "").unwrap();
         let docs = store.add_web("https://www.docs.test/a", "文档").unwrap();
         assert_eq!((mail.name.as_str(), docs.name.as_str()), ("mail.test", "文档"));
-        std::fs::create_dir_all(store.app_dir(&mail.id).join("memory")).unwrap();
+        std::fs::create_dir_all(store.bot_dir(&mail.id).join("memory")).unwrap();
         store.remove(&mail.id).unwrap();
         assert!(!store.app_dir(&mail.id).exists());
+        assert!(!store.bot_dir(&mail.id).exists());
         assert!(store.remove("../..").is_err());
         assert!(store.add_web("www.docs.test/a", "又一个").unwrap_err().to_string().contains("文档"));
         store.allow_host(&docs.id, "drive.test").unwrap();
@@ -291,6 +335,39 @@ mod tests {
         let Surface::Web { allowed_hosts, .. } = &apps[0].surface else { panic!() };
         assert_eq!(allowed_hosts, &["drive.test"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bot_workspaces_survive_restart_without_automatic_migration() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let bots = root.path().join("bots");
+        let mut store = Store::open_with_bots(&data, bots.clone()).unwrap();
+        let mail = store.add_web("mail.test", "").unwrap();
+        let state = store.bot_dir(&mail.id);
+        assert_eq!(store.home_dir(), bots.join("main"));
+        write_json(&store.app_dir(&mail.id).join("transcript.json"), &["旧目录"]).unwrap();
+        write_json(&state.join("transcript.json"), &["原来的对话"]).unwrap();
+        let mut reopened = Store::open_with_bots(&data, bots.clone()).unwrap();
+        let workspace = bots.join(&mail.id);
+        assert!(workspace.join("skills").is_dir());
+        assert_eq!(read_json::<Vec<String>>(&state.join("transcript.json")).unwrap(), ["原来的对话"]);
+        std::fs::write(workspace.join("AGENT.md"), "助手指令").unwrap();
+        reopened.remove(&mail.id).unwrap();
+        assert!(!workspace.exists());
+        assert!(bots.join("main/skills").is_dir());
+    }
+
+    #[test]
+    fn app_ids_cannot_escape_or_alias_another_bot() {
+        let root = tempfile::tempdir().unwrap();
+        for ids in [vec!["../outside"], vec!["Main"], vec!["a", "A"]] {
+            let apps: Vec<_> = ids.into_iter().map(|id| App {
+                id: id.into(), name: id.into(), surface: Surface::Desktop(DesktopApp::default()),
+            }).collect();
+            write_json(&root.path().join("apps.json"), &apps).unwrap();
+            assert!(Store::open(root.path()).is_err());
+        }
     }
 
     #[test]

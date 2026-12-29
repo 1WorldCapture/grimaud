@@ -6,8 +6,7 @@ use crate::store::{App, Surface};
 
 const ADD_APP: &str = include_str!("skills/add-app.md");
 
-pub fn system_prompt(app: Option<&App>, vision: bool) -> String {
-    let Some(app) = app else { return home_prompt() };
+pub fn application_prompt(app: &App, vision: bool) -> String {
     let name = &app.name;
     let surface = match &app.surface {
         Surface::Web { url, .. } => {
@@ -56,7 +55,7 @@ pub fn system_prompt(app: Option<&App>, vision: bool) -> String {
 }
 
 /// 主对话的 agent。它会做的事以技能文件的形式加进来，改做法只用改那个文件
-fn home_prompt() -> String {
+pub fn home_prompt() -> String {
     format!(
         "你是 Grimaud 的主助手。Grimaud 让用户不换掉现有应用，就能在同一个地方用上 AI。用户打开 Grimaud 最先看到的就是和你的对话。
 
